@@ -1,0 +1,8 @@
+# Macht dieses Repository zu einem Zephyr-Modul, damit Sysbuild und
+# `west boards` die eigene Board-Definition und die Bindings finden.
+# (Der Anwendungsordner allein reicht unter Sysbuild nicht als BOARD_ROOT.)
+name: distributed-nilm-sensor
+build:
+  settings:
+    board_root: firmware/sensor
+    dts_root: firmware/sensor

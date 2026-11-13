@@ -171,6 +171,17 @@
 	status = "okay";
 };
 
+/* USB-HS-Controller des nRF54LM20A (USB-C am XIAO); der SoC-Code
+ * (nrf_usbhs_wrapper.c) setzt den Knoten voraus, wie im Seeed-Board. */
+zephyr_udc0: &usbhs {
+	status = "okay";
+};
+
+/* In NCS v3.4.2 braucht der USBHS-Wrapper den VREGUSB-Regler (wie nrf54lm20dk) */
+&vregusb {
+	status = "okay";
+};
+
 &uart20 {
 	status = "okay";
 	current-speed = <115200>;
