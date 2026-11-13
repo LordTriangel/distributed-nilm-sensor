@@ -37,7 +37,9 @@ Workspace-Ordner: `C:\nilm` (nicht in OneDrive: west legt Tausende Dateien an, O
    west zephyr-export
    ```
 6. **VS Code** mit dem Erweiterungspaket „nRF Connect for VS Code“. Unter „Manage SDKs“ bzw. beim Öffnen der Anwendung den Workspace `C:\nilm` und die Toolchain v3.4.2 wählen, dann „Open an existing application“ → `C:\nilm\distributed-nilm-sensor\firmware\sensor`.
-7. Optional: **SEGGER J-Link Software** (nur nötig, wenn über ein nRF54L15-DK als J-Link geflasht wird).
+7. **OpenOCD** (für `west flash` über USB-C): xPack OpenOCD 0.12.0-7 für win32-x64 nach `C:
+ordic\openocd` entpacken.
+8. Optional: **SEGGER J-Link Software** (nur nötig, wenn über ein nRF54L15-DK als J-Link geflasht wird).
 
 ## Bauen und Flashen
 
@@ -51,7 +53,7 @@ west build -b sensoreinheit_rev15/nrf54lm20a/cpuapp distributed-nilm-sensor/firm
 west build -b sensoreinheit_rev15/nrf54lm20a/cpuapp distributed-nilm-sensor/firmware/sensor -d build/sensor_lab -- -DFILE_SUFFIX=lab
 
 # Flashen über den Onboard-Debugger des XIAO (USB-C, CMSIS-DAP, OpenOCD)
-west flash -d build/sensor
+west flash -d build/sensor --openocd C:/nordic/openocd/xpack-openocd-0.12.0-7/bin/openocd.exe
 
 # Flashen über externen J-Link (z. B. nRF54L15-DK an den SWD-Pads)
 west flash -d build/sensor -r nrfutil
@@ -59,7 +61,8 @@ west flash -d build/sensor -r nrfutil
 
 Konsole: serielles Terminal am COM-Port des XIAO-Debuggers, 115200 Baud.
 
-[prüfen] Ob das OpenOCD aus dem Toolchain-Bundle den nRF54LM20A kann. Falls `west flash` scheitert: Anleitung im Seeed-Wiki zum XIAO nRF54LM20A (eigenes OpenOCD oder pyOCD) oder externer J-Link.
+Die Toolchain v3.4.2 bringt kein OpenOCD mit. Getestet am 13.11.2026: xPack OpenOCD 0.12.0-7 (github.com/xpack-dev-tools/openocd-xpack, entpackt nach `C:
+ordic\openocd`) flasht das XIAO über CMSIS-DAP. Beim ersten Mal war der Chip gesperrt (AP lock); OpenOCD hat ihn automatisch gelöscht und entsperrt, die Seeed-Demo ist damit weg.
 
 ## Board-Definition anpassen
 
