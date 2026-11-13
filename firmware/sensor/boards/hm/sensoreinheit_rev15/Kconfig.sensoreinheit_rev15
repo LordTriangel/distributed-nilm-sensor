@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Abgeleitet von boards/seeed/xiao_nrf54lm20a (Seeed Technology, Apache-2.0).
+#
+# Nur der Anwendungskern (Cortex-M33). Der FLPR (RISC-V) bleibt aus,
+# siehe recherche/softwarearchitektur-m33-flpr.md.
+
+config BOARD_SENSOREINHEIT_REV15
+	select SOC_NRF54LM20A_CPUAPP if BOARD_SENSOREINHEIT_REV15_NRF54LM20A_CPUAPP

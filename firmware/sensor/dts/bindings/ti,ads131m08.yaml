@@ -1,0 +1,36 @@
+# Eigene Binding-Datei für den ADS131M08 (8 Kanäle, 24 bit, SPI).
+# Zephyr bringt nur ti,ads131m02 mit; die Erfassung (Modul acq/adc) bedient
+# den Baustein im Feld-Build ohnehin direkt über nrfx (SPIM23, DPPI, GPIOTE).
+# Der Knoten beschreibt daher nur die Verdrahtung, es gibt keinen
+# Zephyr-Treiber, der ihn automatisch übernimmt.
+#
+# SPDX-License-Identifier: Apache-2.0
+
+description: Texas Instruments ADS131M08, 8-Kanal-Delta-Sigma-ADC (SPI Mode 1)
+
+compatible: "ti,ads131m08"
+
+include: [spi-device.yaml]
+
+properties:
+  drdy-gpios:
+    type: phandle-array
+    required: true
+    description: DRDY, fallende Flanke = neuer Rahmen (GPIOTE20-Kanal).
+
+  sync-reset-gpios:
+    type: phandle-array
+    required: true
+    description: |
+      SYNC/RESET, aktiv low. > 2048 CLKIN-Perioden low = Reset,
+      kurzer Puls = Synchronisation des Digitalfilters.
+
+  clk-en-gpios:
+    type: phandle-array
+    required: true
+    description: Freigabe des Taktoszillators X1 (high = an).
+
+  clock-frequency:
+    type: int
+    required: true
+    description: Frequenz von X1 in Hz (8192000, 4096000 oder 2048000, siehe E1).

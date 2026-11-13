@@ -1,0 +1,31 @@
+# West-Manifest der Sensoreinheit (Workspace-Anwendung, Topologie T2).
+#
+# Dieses Repository ist das Manifest-Repository. Der Workspace ist der
+# Ordner DARÜBER (z. B. C:\nilm), dort legt `west update` nrf/, zephyr/,
+# modules/ usw. ab. Einrichtung siehe firmware/README.md:
+#
+#   cd C:\nilm
+#   west init -l --mf firmware/west.yml distributed-nilm-sensor
+#   west update
+#
+# Die NCS-Version ist hier fest gepinnt (E9). Ein Versionswechsel ist eine
+# bewusste Änderung dieser einen Zeile plus `west update` und gehört in
+# einen eigenen Commit.
+
+manifest:
+  version: "1.2"
+
+  remotes:
+    - name: ncs
+      url-base: https://github.com/nrfconnect
+
+  projects:
+    - name: nrf
+      remote: ncs
+      repo-path: sdk-nrf
+      revision: v3.4.2
+      import: true
+
+  self:
+    # Ordnername dieses Repositorys innerhalb des Workspaces
+    path: distributed-nilm-sensor

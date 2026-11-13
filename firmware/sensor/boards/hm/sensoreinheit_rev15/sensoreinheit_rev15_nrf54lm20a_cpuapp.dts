@@ -1,0 +1,140 @@
+/*
+ * NILM-Sensoreinheit, PCB Rev. 1.5, XIAO nRF54LM20A als Rechenmodul.
+ * Pinbelegung: software/SOFTWARE-UMSETZUNGSPLAN.md, Abschnitt 4.2.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/dts-v1/;
+
+#include <nordic/nrf54lm20a_cpuapp.dtsi>
+#include "sensoreinheit_rev15-pinctrl.dtsi"
+#include "xiao_nrf54lm20a_modul.dtsi"
+#include <zephyr/dt-bindings/input/input-event-codes.h>
+
+/ {
+	compatible = "hm,sensoreinheit_rev15_nrf54lm20a-cpuapp";
+	model = "NILM-Sensoreinheit Rev. 1.5 (XIAO nRF54LM20A) Application MCU";
+
+	chosen {
+		zephyr,code-partition = &slot0_partition;
+		zephyr,sram = &cpuapp_sram;
+	};
+
+	/* Taster auf der Platine, aktiv low, interne Pull-ups */
+	buttons {
+		compatible = "gpio-keys";
+
+		btn_next: btn_next {
+			gpios = <&gpio1 8 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+			label = "BTN_NEXT";
+			zephyr,code = <INPUT_KEY_DOWN>;
+		};
+
+		btn_ok: btn_ok {
+			gpios = <&gpio1 9 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+			label = "BTN_OK";
+			zephyr,code = <INPUT_KEY_ENTER>;
+		};
+
+		/* Taster auf dem XIAO-Modul selbst */
+		xiao_btn: xiao_btn {
+			gpios = <&gpio0 9 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+			label = "XIAO_BUTTON";
+			zephyr,code = <INPUT_KEY_0>;
+		};
+	};
+
+	/* Versorgung des OLED über Lastschalter, OLED_EN P3.04 (R7 Pull-down) */
+	oled_vdd: oled-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "oled_vdd";
+		enable-gpios = <&gpio3 4 GPIO_ACTIVE_HIGH>;
+		startup-delay-us = <1000>;
+		/* bewusst kein regulator-boot-on: OLED startet aus */
+	};
+
+	/* Platinensignale ohne eigenen Treiber, Zugriff über DT_PATH(zephyr_user) */
+	zephyr,user {
+		/* Harvest aktiv (LTC3331 EH_ON, pegelgewandelt), Flanken zählen */
+		eh-on-gpios = <&gpio3 0 GPIO_ACTIVE_HIGH>;
+	};
+
+	aliases {
+		led0 = &blue_led;
+		led1 = &red_led;
+		led2 = &green_led;
+		sw0 = &btn_next;
+		sw1 = &btn_ok;
+		sw2 = &xiao_btn;
+		watchdog0 = &wdt31;
+		ext-flash = &py25q64;
+		adc-frontend = &ads131m08;
+	};
+};
+
+/* GPIO-Port 3 trägt ADC-Steuerung, X1-Freigabe, EH_ON und OLED_EN */
+&gpio3 {
+	status = "okay";
+};
+
+/*
+ * ADS131M08 an SPIM23. Im Labor-Build kann der Zephyr-SPI-Treiber den
+ * Baustein ansprechen (CS als GPIO, Variante A). Im Feld-Build bedient
+ * nrfx SPIM23 direkt mit Hardware-CSN; dann diesen Knoten per Overlay
+ * auf status = "disabled" setzen (Plan 4.2/4.4).
+ */
+&spi23 {
+	status = "okay";
+	pinctrl-0 = <&spi23_default>;
+	pinctrl-1 = <&spi23_sleep>;
+	pinctrl-names = "default", "sleep";
+	cs-gpios = <&gpio3 6 GPIO_ACTIVE_LOW>;		/* ADC_CS_N */
+
+	ads131m08: adc@0 {
+		compatible = "ti,ads131m08";
+		reg = <0>;
+		spi-max-frequency = <DT_FREQ_M(8)>;	/* [prüfen] Datenblatt: max. 25 MHz */
+		drdy-gpios = <&gpio3 7 GPIO_ACTIVE_LOW>;	/* ADC_DRDY_N */
+		sync-reset-gpios = <&gpio3 5 GPIO_ACTIVE_LOW>;	/* ADC_SYNC_RST_N, R4 Pull-up */
+		clk-en-gpios = <&gpio3 1 GPIO_ACTIVE_HIGH>;	/* MCU_CLK_EN, R13 */
+		clock-frequency = <8192000>;			/* X1 bestückt, E1 */
+	};
+};
+
+/* OLED SSD1306 128x64 an TWIM22 */
+&i2c22 {
+	status = "okay";
+	pinctrl-0 = <&i2c22_default>;
+	pinctrl-1 = <&i2c22_sleep>;
+	pinctrl-names = "default", "sleep";
+	clock-frequency = <400000>;
+
+	/*
+	 * [prüfen] Auflösung und Ausrichtung gegen das bestellte Modul.
+	 * Startet "disabled", weil das OLED beim Booten unversorgt ist; die
+	 * ui-Schicht schaltet oled_vdd ein und initialisiert dann den Treiber.
+	 */
+	oled: ssd1306@3c {
+		compatible = "solomon,ssd1306";
+		reg = <0x3c>;
+		width = <128>;
+		height = <64>;
+		segment-offset = <0>;
+		page-offset = <0>;
+		display-offset = <0>;
+		multiplex-ratio = <63>;
+		segment-remap;
+		com-invdir;
+		prechargep = <0x22>;
+		zephyr,deferred-init;
+		status = "disabled";
+	};
+};
+
+&wdt31 {
+	status = "okay";
+};
+
+/* Standard-Partitionierung des internen RRAM (ohne MCUboot, E15) */
+#include <vendor/nordic/nrf54lm20a_cpuapp_partition.dtsi>

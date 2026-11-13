@@ -1,0 +1,17 @@
+* text=auto
+
+# Shell-Skripte und Devicetree immer mit LF (laufen auch auf dem Pi)
+*.sh   text eol=lf
+*.dts  text eol=lf
+*.dtsi text eol=lf
+*.yaml text eol=lf
+*.yml  text eol=lf
+*.conf text eol=lf
+*.cfg  text eol=lf
+
+# Binärdateien
+*.zip  binary
+*.pdf  binary
+*.png  binary
+*.step binary
+*.wrl  binary

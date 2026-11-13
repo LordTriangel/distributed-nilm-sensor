@@ -1,0 +1,238 @@
+/*
+ * Alles, was auf dem Modul XIAO nRF54LM20A sitzt (unabhängig von der
+ * Trägerplatine): Takte, Regler, nPM1300, Onboard-Flash, LEDs, Konsole.
+ *
+ * Übernommen aus boards/seeed/xiao_nrf54lm20a (sdk-zephyr main,
+ * Commit 303242d, 22.05.2026), Copyright (c) 2025 Seeed Technology Co., Ltd.,
+ * SPDX-License-Identifier: Apache-2.0.
+ *
+ * Bewusst NICHT übernommen: IMU LSM6DS3TR-C an i2c30 (nur Sense-Variante),
+ * PDM-Mikrofon, UART21 (P1.08/P1.09 sind auf der Platine die Taster),
+ * NFCT, PWM-LEDs, SAADC-Kanäle, XIAO-Steckerleiste (Modul ist aufgelötet).
+ */
+
+/ {
+	/* Hauptschalter der Modulperipherie auf dem XIAO */
+	power_en: power_en {
+		compatible = "regulator-fixed";
+		regulator-name = "power_en";
+		enable-gpios = <&gpio1 12 GPIO_ACTIVE_HIGH>;
+		regulator-boot-on;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		blue_led: blue_led {
+			gpios = <&gpio1 22 GPIO_ACTIVE_HIGH>;
+			label = "BLUE_LED";
+		};
+
+		red_led: red_led {
+			gpios = <&gpio1 23 GPIO_ACTIVE_HIGH>;
+			label = "RED_LED";
+		};
+
+		green_led: green_led {
+			gpios = <&gpio1 24 GPIO_ACTIVE_HIGH>;
+			label = "GREEN_LED";
+		};
+	};
+
+	/* nPM1300 hängt am XIAO an einem Bit-Bang-I2C (P1.15/P1.16) */
+	pmic_i2c: pmic-i2c {
+		compatible = "gpio-i2c";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		sda-gpios = <&gpio1 15 GPIO_ACTIVE_HIGH>;
+		scl-gpios = <&gpio1 16 GPIO_ACTIVE_HIGH>;
+		clock-frequency = <100000>;
+		status = "okay";
+
+		pmic: npm1300@6b {
+			compatible = "nordic,npm1300";
+			reg = <0x6b>;
+
+			pmic_charger: charger {
+				compatible = "nordic,npm1300-charger";
+				/*
+				 * E6: Ladeschluss 4,10 V statt 4,15 V (Seeed-Vorgabe),
+				 * damit der nPM1300 unter der minimalen LTC3331-Float-
+				 * Schwelle von 4,116 V bleibt (Risiko 8).
+				 * Für die Laufzeit-Rekordmessung auf 4200000 setzen.
+				 */
+				term-microvolt = <4100000>;
+				term-warm-microvolt = <4000000>;
+				/* [prüfen] Ladestrom zur Akkukapazität, NTC am Akku vorhanden? */
+				current-microamp = <150000>;
+				dischg-limit-microamp = <1000000>;
+				vbus-limit-microamp = <500000>;
+				thermistor-ohms = <10000>;
+				thermistor-beta = <3380>;
+				charging-enable;
+			};
+
+			regulators {
+				compatible = "nordic,npm1300-regulator";
+
+				LDO1 {
+					regulator-min-microvolt = <1800000>;
+					regulator-max-microvolt = <1800000>;
+					regulator-boot-on;
+				};
+			};
+		};
+	};
+
+	chosen {
+		zephyr,console = &uart20;
+		zephyr,shell-uart = &uart20;
+		zephyr,uart-mcumgr = &uart20;
+		zephyr,flash-controller = &rram_controller;
+		zephyr,flash = &cpuapp_rram;
+		zephyr,ieee802154 = &ieee802154;
+		zephyr,bt-hci = &bt_hci_controller;
+	};
+};
+
+&cpuapp_sram {
+	status = "okay";
+};
+
+&hfpll {
+	clock-frequency = <DT_FREQ_M(128)>;
+};
+
+&lfxo {
+	load-capacitors = "internal";
+	load-capacitance-femtofarad = <17000>;
+	status = "okay";
+};
+
+&hfxo {
+	load-capacitors = "internal";
+	load-capacitance-femtofarad = <15000>;
+	status = "okay";
+};
+
+&vregmain {
+	status = "okay";
+	regulator-initial-mode = <NRF5X_REG_MODE_DCDC>;
+};
+
+&grtc {
+	owned-channels = <0 1 2 3 4 5 6 7 8 9 10 11>;
+	/*
+	 * Kanäle 7-11 für Zero-Latency-IRQs, 3-4 für FLPR (Seeed-Vorgabe).
+	 * [prüfen] Für die Erfassungskette einen Capture-Kanal reservieren
+	 * (Plan 4.2); da der FLPR aus bleibt, sind 3-4 Kandidaten.
+	 */
+	child-owned-channels = <3 4 7 8 9 10 11>;
+	status = "okay";
+};
+
+&clock {
+	status = "okay";
+};
+
+&radio {
+	status = "okay";
+};
+
+&ieee802154 {
+	status = "okay";
+};
+
+&bt_hci_controller {
+	status = "okay";
+};
+
+&temp {
+	status = "okay";
+};
+
+&gpio0 {
+	status = "okay";
+};
+
+&gpio1 {
+	status = "okay";
+};
+
+&gpio2 {
+	status = "okay";
+};
+
+&gpiote20 {
+	status = "okay";
+};
+
+&gpiote30 {
+	status = "okay";
+};
+
+&uart20 {
+	status = "okay";
+	current-speed = <115200>;
+	pinctrl-0 = <&uart20_default>;
+	pinctrl-1 = <&uart20_sleep>;
+	pinctrl-names = "default", "sleep";
+};
+
+/* Onboard-Flash PY25Q64, 8 MB, Partitionen nach Plan 4.7 */
+&spi00 {
+	status = "okay";
+	cs-gpios = <&gpio2 5 GPIO_ACTIVE_LOW>;
+	pinctrl-0 = <&spi00_default>;
+	pinctrl-1 = <&spi00_sleep>;
+	pinctrl-names = "default", "sleep";
+
+	py25q64: py25q64ha@0 {
+		compatible = "jedec,spi-nor";
+		status = "okay";
+		reg = <0>;
+		spi-max-frequency = <133000000>;
+		jedec-id = [85 20 17];
+		sfdp-bfp = [e5 20 f9 ff ff ff ff 03 44 eb 08 6b 08 3b 80 bb
+			    fe ff ff ff ff ff 00 ff ff ff 44 eb 0c 20 0f 52
+			    10 d8 00 81];
+		size = <67108864>;	/* in Bit = 8 MB */
+		has-dpd;
+		t-enter-dpd = <3000>;
+		t-exit-dpd = <30000>;
+		requires-ulbpr;
+		use-fast-read;
+		hold-gpios = <&gpio2 0 GPIO_ACTIVE_LOW>;
+		wp-gpios = <&gpio2 3 GPIO_ACTIVE_LOW>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			/* Events, je 40 Byte mit Kopf und CRC */
+			ev_log_partition: partition@0 {
+				label = "ev_log";
+				reg = <0x00000000 DT_SIZE_K(512)>;
+			};
+
+			/* 1-s-RMS-Werte, minutenweise gebündelt */
+			rms_log_partition: partition@80000 {
+				label = "rms_log";
+				reg = <0x00080000 DT_SIZE_K(1536)>;
+			};
+
+			/* Rohdatenfenster in Stücken <= 480 Byte */
+			raw_log_partition: partition@200000 {
+				label = "raw_log";
+				reg = <0x00200000 DT_SIZE_M(5)>;
+			};
+
+			/* frei, z. B. späterer Update-Slot */
+			reserve_partition: partition@700000 {
+				label = "reserve";
+				reg = <0x00700000 DT_SIZE_M(1)>;
+			};
+		};
+	};
+};

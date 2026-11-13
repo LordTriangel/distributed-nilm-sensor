@@ -1,0 +1,38 @@
+# Eigene Board-Definition der Sensoreinheit, PCB Rev. 1.5.
+# Basis: boards/seeed/xiao_nrf54lm20a aus sdk-zephyr (Zweig main, Stand
+# Commit 303242d vom 22.05.2026), weil das XIAO-Board in NCS v3.4.2 fehlt.
+# Build-Ziel: sensoreinheit_rev15/nrf54lm20a/cpuapp
+board:
+  name: sensoreinheit_rev15
+  full_name: NILM-Sensoreinheit Rev. 1.5 (XIAO nRF54LM20A)
+  vendor: hm
+  socs:
+  - name: nrf54lm20a
+runners:
+  run_once:
+    '--recover':
+    - runners:
+      - nrfjprog
+      - nrfutil
+      run: first
+      groups:
+      - boards:
+        - sensoreinheit_rev15/nrf54lm20a/cpuapp
+    '--erase':
+    - runners:
+      - nrfjprog
+      - jlink
+      - nrfutil
+      run: first
+      groups:
+      - boards:
+        - sensoreinheit_rev15/nrf54lm20a/cpuapp
+    '--reset':
+    - runners:
+      - nrfjprog
+      - jlink
+      - nrfutil
+      run: last
+      groups:
+      - boards:
+        - sensoreinheit_rev15/nrf54lm20a/cpuapp

@@ -1,0 +1,16 @@
+identifier: sensoreinheit_rev15/nrf54lm20a/cpuapp
+name: NILM-Sensoreinheit-Rev15-nRF54LM20A-Application
+vendor: hm
+arch: arm
+toolchain:
+  - zephyr
+sysbuild: true
+ram: 512
+flash: 968
+supported:
+  - counter
+  - gpio
+  - i2c
+  - spi
+  - watchdog
+  - ieee802154

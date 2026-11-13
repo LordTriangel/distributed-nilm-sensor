@@ -1,0 +1,39 @@
+# Zephyr / west
+build/
+build_*/
+twister-out*/
+
+# Geheimnisse (Thread-Netzwerkschlüssel, E14 / NF-06)
+secrets.conf
+*.secret
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Datenbanken und Mitschnitte
+*.db
+*.db-wal
+*.db-shm
+captures/
+
+# KiCad
+*.kicad_prl
+*-backups/
+backups/
+.history/
+~*.lck
+fp-info-cache
+_autosave-*
+
+# Editor / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store

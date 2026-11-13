@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+
+mainmenu "NILM-Sensoreinheit"
+
+menu "NILM-Sensoreinheit"
+
+config NILM_ADC_CLK_HZ
+	int "Frequenz des ADC-Taktoszillators X1 in Hz"
+	default 8192000
+	help
+	  Muss zur Bestückung passen (E1): 8192000 = HR-Modus, 4096000 = LP,
+	  2048000 = VLP, jeweils 4 kSPS. Die Firmware prüft beim Start die
+	  DRDY-Periode und verweigert den Messbetrieb bei Abweichung.
+
+endmenu
+
+source "Kconfig.zephyr"
