@@ -17,7 +17,7 @@ Abgeleitet von `boards/seeed/xiao_nrf54lm20a` aus `nrfconnect/sdk-zephyr` (Zweig
 | BTN_NEXT_N / BTN_OK_N | P1.08 / P1.09 | `gpio-keys`, `sw0` / `sw1` |
 | Konsole TX / RX | P1.11 / P1.10 | `&uart20` |
 | Flash PY25Q64 | P2.00 bis P2.05 | `&spi00`, `&py25q64` mit Partitionen ev_log, rms_log, raw_log, reserve |
-| nPM1300 | P1.15 / P1.16 (Bit-Bang-I2C) | `&pmic`, Ladeschluss 4,10 V (E6) |
+| nPM1300 | SDA P1.18 / SCL P1.17 (Bit-Bang-I2C, Seeed-Datei nennt falsch P1.15/P1.16) | `&pmic`, Ladeschluss 4,10 V (E6) |
 
 Gegenüber dem Seeed-Board weggelassen: IMU, PDM, UART21 (Konflikt mit den Tastern), NFCT, PWM-LEDs, SAADC-Kanäle, XIAO-Steckerleiste, FLPR-Ziel.
 
