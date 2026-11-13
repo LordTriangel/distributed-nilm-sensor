@@ -23,14 +23,19 @@
 	leds {
 		compatible = "gpio-leds";
 
-		blue_led: blue_led {
+		/*
+		 * Laut XIAO-Schaltplan: P1.22 = rot, P1.23 = blau, P1.24 = grün.
+		 * Die Seeed-Definition in sdk-zephyr vertauscht rot und blau
+		 * (am 13.11.2026 am Modul bestätigt: P1.22 leuchtet rot).
+		 */
+		red_led: red_led {
 			gpios = <&gpio1 22 GPIO_ACTIVE_HIGH>;
-			label = "BLUE_LED";
+			label = "RED_LED";
 		};
 
-		red_led: red_led {
+		blue_led: blue_led {
 			gpios = <&gpio1 23 GPIO_ACTIVE_HIGH>;
-			label = "RED_LED";
+			label = "BLUE_LED";
 		};
 
 		green_led: green_led {
@@ -39,13 +44,18 @@
 		};
 	};
 
-	/* nPM1300 hängt am XIAO an einem Bit-Bang-I2C (P1.15/P1.16) */
+	/*
+	 * nPM1300 hängt am XIAO an einem Bit-Bang-I2C: SDA P1.18, SCL P1.17
+	 * (XIAO-Schaltplan). Die Seeed-Definition nennt P1.15/P1.16; damit
+	 * meldet der Treiber den nPM1300 als nicht bereit (am Modul getestet
+	 * am 13.11.2026), mit P1.18/P1.17 ist er READY.
+	 */
 	pmic_i2c: pmic-i2c {
 		compatible = "gpio-i2c";
 		#address-cells = <1>;
 		#size-cells = <0>;
-		sda-gpios = <&gpio1 15 GPIO_ACTIVE_HIGH>;
-		scl-gpios = <&gpio1 16 GPIO_ACTIVE_HIGH>;
+		sda-gpios = <&gpio1 18 GPIO_ACTIVE_HIGH>;
+		scl-gpios = <&gpio1 17 GPIO_ACTIVE_HIGH>;
 		clock-frequency = <100000>;
 		status = "okay";
 
