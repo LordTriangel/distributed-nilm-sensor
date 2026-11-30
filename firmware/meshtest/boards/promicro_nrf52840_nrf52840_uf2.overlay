@@ -1,0 +1,6 @@
+/* nice!nano: Trigger-Pin P0.06 (Aufdruck "006") */
+/ {
+	zephyr,user {
+		trig-gpios = <&gpio0 6 GPIO_ACTIVE_HIGH>;
+	};
+};

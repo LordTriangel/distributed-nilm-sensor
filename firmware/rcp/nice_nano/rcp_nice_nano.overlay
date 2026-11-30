@@ -1,0 +1,7 @@
+/ {
+	chosen {
+		zephyr,ot-uart = &board_cdc_acm_uart;
+		/delete-property/ zephyr,console;
+		/delete-property/ zephyr,shell-uart;
+	};
+};

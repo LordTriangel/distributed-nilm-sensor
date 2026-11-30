@@ -1,0 +1,8 @@
+config MT_UNIT_ID
+	int "Kennung des Testknotens (unit_id)"
+	default 1
+
+config MT_OLED
+	bool "OLED-Anzeige und Marker-Taster fuer den Reichweitentest"
+
+source "Kconfig.zephyr"

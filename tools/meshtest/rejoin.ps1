@@ -1,0 +1,39 @@
+# Messlauf F: Ausfall des Parent/Leaders, Neustart der Einheit, Ausfall des Border Routers
+$py = 'C:\ncs\toolchains\5f5ef0cea0\opt\bin\python.exe'
+$t = 'C:\nilm\distributed-nilm-sensor\tools\meshtest\sercmd.py'
+$pi = 'pi@192.168.178.95'
+function Mark($what) { $ts = ssh -o BatchMode=yes $pi "date +%s.%N"; "MARK $ts $what" }
+function Xstat { & $py $t COM9 "ot state" "ot parent" "mt stat" | Select-String -Pattern '^(child|router|leader|detached|disabled)|Rloc|unit|sync tx' }
+
+# XIAO als SED an den nice!nano zwingen (Pi vorübergehend sperren), danach Filter aus
+& $py $t COM9 "ot mode -" "ot macfilter addr clear" "ot macfilter addr add 96be414e37ed1ed0" "ot macfilter addr denylist" "ot thread stop" "ot thread start" | Out-Null
+Start-Sleep 25
+& $py $t COM9 "ot macfilter addr disable" "ot macfilter addr clear" | Out-Null
+ssh -o BatchMode=yes $pi "bash ~/meshtest/pi_run.sh F_rejoin"
+Start-Sleep 40
+"--- Ausgangszustand"; Xstat
+
+Mark "T1 nano thread stop (Parent und Leader faellt aus)"
+& $py $t COM10 "ot thread stop" "ot ifconfig down" | Out-Null
+Start-Sleep 150
+"--- nach T1"; Xstat
+ssh -o BatchMode=yes $pi "sudo ot-ctl state; sudo ot-ctl child table | grep -E '^\| +[0-9]'"
+Mark "T1b nano thread start"
+& $py $t COM10 "ot ifconfig up" "ot thread start" | Out-Null
+Start-Sleep 45
+"--- nano wieder da"; & $py $t COM10 "ot state" "mt stat" | Select-String -Pattern '^(child|router|leader|detached)|sync tx|ev seq'
+
+Mark "T2 XIAO reboot"
+& $py $t COM9 "mt reboot" | Out-Null
+Start-Sleep 45
+"--- nach T2"; Xstat
+
+Mark "T3 otbr-agent stop"
+ssh -o BatchMode=yes $pi "sudo systemctl stop otbr-agent"
+Start-Sleep 60
+Mark "T3b otbr-agent start"
+ssh -o BatchMode=yes $pi "sudo systemctl start otbr-agent"
+Start-Sleep 75
+"--- nach T3"; Xstat
+& $py $t COM10 "ot state" "mt stat" | Select-String -Pattern '^(child|router|leader|detached)|sync tx|ev seq'
+ssh -o BatchMode=yes $pi "sudo ot-ctl state; cd ~/meshtest; python3 mt_analyze.py F_rejoin --json"

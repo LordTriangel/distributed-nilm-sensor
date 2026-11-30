@@ -1,0 +1,6 @@
+/* XIAO nRF54LM20A: Trigger-Pin D0 = P1.00 */
+/ {
+	zephyr,user {
+		trig-gpios = <&gpio1 0 GPIO_ACTIVE_HIGH>;
+	};
+};

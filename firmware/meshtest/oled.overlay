@@ -1,0 +1,10 @@
+/* OLED SSD1306 am Steckbrett: dauerhaft an 3V3, SDA D4 (P1.03), SCL D5 (P1.07), Adresse 0x3C (= 0x78 als 8-Bit-Wert) */
+&i2c22 {
+	/* der SSD1306-Treiber schreibt den ganzen Bildspeicher (1 + 1024 Byte) in einem Stück */
+	zephyr,concat-buf-size = <1100>;
+};
+
+&oled {
+	status = "okay";
+	/delete-property/ zephyr,deferred-init;
+};

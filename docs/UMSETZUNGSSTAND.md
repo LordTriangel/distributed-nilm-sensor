@@ -30,11 +30,13 @@ Abnahme laut Plan: Einheit erscheint in `ot-ctl child table`, Echo über 1 h ohn
 | nPM1300 erreichbar, Ladeschluss 4,10 V (E6) | ✅ | 13.11. | `npm1300@6b` und `charger` READY, VBAT 4,125 V gelesen; `CONFIG_SENSOR=y` nötig, damit der Treiber `term-microvolt` schreibt |
 | OpenThread-CLI-Sample auf dem XIAO (Risiko 21) | ✅ | 13.11. | `nrf/samples/openthread/cli` auf `sensoreinheit_rev15`: Netz gebildet, Zustand **leader**, Kanal 16; Energiescan Kanal 11–26 liefert Werte (−84…−92 dBm) → 802.15.4-Funk auf dem nRF54LM20A läuft |
 | RCP für den nRF52840-Dongle bauen | ✅ | 13.11. | baut im selben Workspace (v3.4.2) ohne Snippet; Hex in `firmware/rcp/` |
-| RCP auf den Dongle flashen | ⬜ | | braucht `nrfutil install nrf5sdk-tools` und den Dongle |
-| Pi 5: OTBR (`ot-br-posix`) mit Dongle | ⬜ | | Pi 5 4 GB mit RPi OS und Tailscale ist in Betrieb |
-| Pi: chrony | ⬜ | | |
-| Einheit tritt dem Netz des Pi bei (Datensatz, E14) | ⬜ | | `secrets.conf.example` vorhanden |
-| Ping und CoAP-Echo, 1 h ohne Abriss | ⬜ | | |
+| RCP flashen | ✅ | 16.11. | statt des Dongles ein **nice!nano** (Board `promicro_nrf52840/nrf52840/uf2`, UF2 kopieren), Konfiguration in `firmware/rcp/nice_nano/` |
+| Pi 5: OTBR (`ot-br-posix`) mit RCP | ✅ | 16.11. | Commit `a25e33f`, nativ auf Debian 13, Infrastruktur `wlan0`, Start über `tools/meshtest/pi_otbr_start.sh` |
+| Pi: chrony | ✅ | 16.11. | synchron, Abweichung < 1 ms |
+| Einheit tritt dem Netz des Pi bei (Datensatz, E14) | ✅ | 16.11. | Testnetz Kanal 25, Datensatz in `tools/meshtest/dataset.secret` (nicht im Git); als Kind, SED und Router geprüft |
+| Ping und CoAP-Echo, 1 h ohne Abriss | 🔶 | 16.11. | etwa 40 min Dauerverkehr mit eigener UDP-Quittung statt CoAP (Testfirmware `firmware/meshtest`), 1-h-Lauf steht aus |
+
+**Mesh-Test 16.11.2026:** Zeitstempelfehler zwischen zwei Knoten 0,7 ms im Mittel (SED, ein Hop), größter Wert über 992 Flanken 19,8 ms (Poll 100 ms). Bericht: Arbeitsordner `analyse/mesh-test-2026-11-16/MESH-TEST-UND-ARCHITEKTURBEWERTUNG.md`.
 
 ## Erkenntnisse und Abweichungen vom Plan
 
@@ -48,6 +50,9 @@ Abnahme laut Plan: Einheit erscheint in `ot-ctl child table`, Echo über 1 h ohn
 - **CLI-Sample** braucht auf diesem Board größere Stacks (sonst Stack Overflow beim Start), wie die DK-Datei des Samples:
   `-- -DCONFIG_MAIN_STACK_SIZE=6144 -DCONFIG_SHELL_STACK_SIZE=5120`
 - **Flashen:** Toolchain v3.4.2 hat kein OpenOCD. xPack OpenOCD 0.12.0-7 (`C:\nordic\openocd`) funktioniert über den CMSIS-DAP des XIAO. Der Chip war ab Werk gesperrt und wurde beim ersten Flashen gelöscht.
+
+- **Thread startet mit aktiver OpenThread-Shell nicht von selbst** (`CONFIG_OPENTHREAD_MANUAL_START=y`): nach einem Neustart bleibt die Einheit ohne Netz, wenn die Anwendung nicht selbst `otIp6SetEnabled` und `otThreadSetEnabled` aufruft (16.11. gemessen und in `firmware/meshtest` behoben).
+- **Umschalten zwischen Dauerempfang und SED kostet 3–4 s Abriss**, die Poll-Periode lässt sich dagegen ohne Abriss ändern.
 
 ## Nützliche Befehle
 
