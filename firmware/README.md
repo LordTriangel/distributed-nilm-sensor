@@ -3,6 +3,7 @@
 | Ordner | Inhalt | Zielhardware | NCS |
 |---|---|---|---|
 | `sensor/` | Zephyr-Anwendung der Sensoreinheit, eigene Board-Definition `sensoreinheit_rev15` | XIAO nRF54LM20A auf PCB Rev. 1.5 | v3.4.2 (gepinnt in `west.yml`) |
+| `bringup/` | Bring-Up-Firmware für frisch bestückte Platinen (Shell `bu …`), nutzt das Board aus `sensor/` | XIAO nRF54LM20A auf PCB Rev. 1.5 | v3.4.2 |
 | `rcp/` | Bauanleitung und fertige Datei für den Thread-Funkkoprozessor (RCP) am Pi | nRF52840-Dongle | v3.4.2 |
 
 ## SDK-Strategie (E9)

@@ -1,0 +1,220 @@
+/*
+ * Platinensignale: Tabelle aus dem Devicetree, setzen, lesen, takten.
+ * Pegel sind physikalisch (raw): 0 = 0 V, 1 = 3,3 V, unabhängig von
+ * GPIO_ACTIVE_LOW im Devicetree.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+#include <stdlib.h>
+#include <string.h>
+#include <zephyr/kernel.h>
+#include <zephyr/drivers/regulator.h>
+#include <zephyr/shell/shell.h>
+
+#include "bu.h"
+
+#define ADS_NODE  DT_NODELABEL(ads131m08)
+#define USER_NODE DT_PATH(zephyr_user)
+
+const struct gpio_dt_spec bu_clk_en = GPIO_DT_SPEC_GET(ADS_NODE, clk_en_gpios);
+const struct gpio_dt_spec bu_sync = GPIO_DT_SPEC_GET(ADS_NODE, sync_reset_gpios);
+const struct gpio_dt_spec bu_cs = GPIO_DT_SPEC_GET_BY_IDX(DT_NODELABEL(spi23), cs_gpios, 0);
+const struct gpio_dt_spec bu_drdy = GPIO_DT_SPEC_GET(ADS_NODE, drdy_gpios);
+const struct gpio_dt_spec bu_eh_on = GPIO_DT_SPEC_GET(USER_NODE, eh_on_gpios);
+
+static const struct gpio_dt_spec btn_next = GPIO_DT_SPEC_GET(DT_NODELABEL(btn_next), gpios);
+static const struct gpio_dt_spec btn_ok = GPIO_DT_SPEC_GET(DT_NODELABEL(btn_ok), gpios);
+static const struct gpio_dt_spec led_r = GPIO_DT_SPEC_GET(DT_NODELABEL(red_led), gpios);
+static const struct gpio_dt_spec led_g = GPIO_DT_SPEC_GET(DT_NODELABEL(green_led), gpios);
+static const struct gpio_dt_spec led_b = GPIO_DT_SPEC_GET(DT_NODELABEL(blue_led), gpios);
+
+static const struct device *const oled_vdd = DEVICE_DT_GET(DT_NODELABEL(oled_vdd));
+static bool oled_on;
+
+enum dir { OUT, IN };
+
+struct sig {
+	const char *name;
+	const struct gpio_dt_spec *spec;
+	enum dir dir;
+	const char *pad;   /* XIAO-Pad */
+	const char *net;   /* Netz und Messpunkt */
+};
+
+static const struct sig sigs[] = {
+	{ "clk_en",   &bu_clk_en, OUT, "D12 (U1.16)", "MCU_CLK_EN -> R16 -> ADC_CLK_EN, TP16" },
+	{ "sync",     &bu_sync,   OUT, "D16 (U1.20)", "ADC_SYNC_RST_N, TP14, R4" },
+	{ "cs",       &bu_cs,     OUT, "D17 (U1.21)", "ADC_CS_N, TP12, R3" },
+	{ "drdy",     &bu_drdy,   IN,  "D18 (U1.22)", "ADC_DRDY_N, TP13" },
+	{ "eh_on",    &bu_eh_on,  IN,  "D11 (U1.15)", "EH_ON_3V3, TP8, U7.4" },
+	{ "btn_next", &btn_next,  IN,  "D6 (U1.7)",   "BTN_NEXT_N, SW1" },
+	{ "btn_ok",   &btn_ok,    IN,  "D7 (U1.8)",   "BTN_OK_N, SW2" },
+	{ "led_r",    &led_r,     OUT, "Modul",       "RGB-LED rot (P1.22)" },
+	{ "led_g",    &led_g,     OUT, "Modul",       "RGB-LED grün (P1.24)" },
+	{ "led_b",    &led_b,     OUT, "Modul",       "RGB-LED blau (P1.23)" },
+};
+
+static const struct sig *find(const char *name)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(sigs); i++) {
+		if (strcmp(sigs[i].name, name) == 0) {
+			return &sigs[i];
+		}
+	}
+	return NULL;
+}
+
+int bu_pin_get_by_name(const char *name)
+{
+	const struct sig *s = find(name);
+
+	return s ? gpio_pin_get_raw(s->spec->port, s->spec->pin) : -EINVAL;
+}
+
+int bu_pin_set_raw(const struct gpio_dt_spec *s, int level)
+{
+	int err = gpio_pin_configure(s->port, s->pin, GPIO_OUTPUT);
+
+	return err ? err : gpio_pin_set_raw(s->port, s->pin, level);
+}
+
+int bu_oled_power(bool on)
+{
+	int err;
+
+	if (!device_is_ready(oled_vdd)) {
+		return -ENODEV;
+	}
+	if (on == oled_on) {
+		return 0;
+	}
+	err = on ? regulator_enable(oled_vdd) : regulator_disable(oled_vdd);
+	if (!err) {
+		oled_on = on;
+	}
+	return err;
+}
+
+int bu_pins_init(void)
+{
+	int err = 0;
+
+	for (size_t i = 0; i < ARRAY_SIZE(sigs); i++) {
+		if (!gpio_is_ready_dt(sigs[i].spec)) {
+			return -ENODEV;
+		}
+	}
+	/* X1 an (wie R13), SYNC/RESET inaktiv high (wie R4). CS bedient der SPI-Treiber. */
+	err |= bu_pin_set_raw(&bu_clk_en, 1);
+	err |= bu_pin_set_raw(&bu_sync, 1);
+	err |= gpio_pin_configure_dt(&bu_eh_on, GPIO_INPUT);
+	err |= gpio_pin_configure_dt(&btn_next, GPIO_INPUT);
+	err |= gpio_pin_configure_dt(&btn_ok, GPIO_INPUT);
+	err |= gpio_pin_configure_dt(&led_r, GPIO_OUTPUT_INACTIVE);
+	err |= gpio_pin_configure_dt(&led_g, GPIO_OUTPUT_INACTIVE);
+	err |= gpio_pin_configure_dt(&led_b, GPIO_OUTPUT_INACTIVE);
+	return err ? -EIO : 0;
+}
+
+/* --- Blinken für Messungen am Testpunkt --- */
+
+static const struct sig *blink_sig;
+static void blink_fn(struct k_timer *t)
+{
+	ARG_UNUSED(t);
+	if (blink_sig) {
+		gpio_pin_toggle(blink_sig->spec->port, blink_sig->spec->pin);
+	}
+}
+K_TIMER_DEFINE(blink_timer, blink_fn, NULL);
+
+/* --- Shell --- */
+
+static int cmd_pins(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+	shell_print(sh, "%-9s %-4s %-6s %-12s %s", "Signal", "Dir", "Pegel", "XIAO-Pad", "Netz");
+	for (size_t i = 0; i < ARRAY_SIZE(sigs); i++) {
+		const struct sig *s = &sigs[i];
+		int v = gpio_pin_get_raw(s->spec->port, s->spec->pin);
+
+		shell_print(sh, "%-9s %-4s %-6d %-12s %s", s->name, s->dir == OUT ? "out" : "in",
+			    v, s->pad, s->net);
+	}
+	shell_print(sh, "%-9s %-4s %-6s %-12s %s", "oled_en", "out", oled_on ? "1" : "0",
+		    "D15 (U1.19)", "OLED_EN -> U5, TP4 (regulator-fixed)");
+	return 0;
+}
+SHELL_SUBCMD_ADD((bu), pins, NULL, "Alle Signale mit Pegel", cmd_pins, 1, 0);
+
+static int cmd_set(const struct shell *sh, size_t argc, char **argv)
+{
+	const char *name = argv[1];
+	const char *val = argv[2];
+
+	ARG_UNUSED(argc);
+	if (strcmp(name, "oled_en") == 0) {
+		int err = bu_oled_power(val[0] == '1');
+
+		shell_print(sh, "oled_en -> %c (%d)", val[0], err);
+		return err;
+	}
+
+	const struct sig *s = find(name);
+
+	if (s == NULL || s->dir != OUT) {
+		shell_error(sh, "Ausgänge: clk_en sync cs oled_en led_r led_g led_b");
+		return -EINVAL;
+	}
+	if (val[0] == 'z') {
+		shell_print(sh, "%s -> hochohmig", name);
+		return gpio_pin_configure(s->spec->port, s->spec->pin, GPIO_INPUT);
+	}
+	int level = (val[0] == '1');
+
+	shell_print(sh, "%s -> %d (%s)", name, level, s->net);
+	return bu_pin_set_raw(s->spec, level);
+}
+SHELL_SUBCMD_ADD((bu), set, NULL, "bu set <signal> <0|1|z>: Ausgang setzen (physikalisch)",
+		 cmd_set, 3, 0);
+
+static int cmd_get(const struct shell *sh, size_t argc, char **argv)
+{
+	const struct sig *s = find(argv[1]);
+
+	ARG_UNUSED(argc);
+	if (s == NULL) {
+		shell_error(sh, "unbekanntes Signal, siehe bu pins");
+		return -EINVAL;
+	}
+	shell_print(sh, "%s = %d", s->name, gpio_pin_get_raw(s->spec->port, s->spec->pin));
+	return 0;
+}
+SHELL_SUBCMD_ADD((bu), get, NULL, "bu get <signal>: Pegel lesen", cmd_get, 2, 0);
+
+static int cmd_blink(const struct shell *sh, size_t argc, char **argv)
+{
+	k_timer_stop(&blink_timer);
+	if (strcmp(argv[1], "off") == 0) {
+		blink_sig = NULL;
+		shell_print(sh, "Blinken aus");
+		return 0;
+	}
+
+	const struct sig *s = find(argv[1]);
+	int hz = (argc > 2) ? atoi(argv[2]) : 1;
+
+	if (s == NULL || s->dir != OUT || hz < 1 || hz > 1000) {
+		shell_error(sh, "bu blink <clk_en|sync|cs|led_x> [1..1000 Hz] | bu blink off");
+		return -EINVAL;
+	}
+	(void)gpio_pin_configure(s->spec->port, s->spec->pin, GPIO_OUTPUT);
+	blink_sig = s;
+	k_timer_start(&blink_timer, K_USEC(500000 / hz), K_USEC(500000 / hz));
+	shell_print(sh, "%s taktet mit %d Hz (%s)", s->name, hz, s->net);
+	return 0;
+}
+SHELL_SUBCMD_ADD((bu), blink, NULL, "bu blink <signal> [Hz] | off: Ausgang dauerhaft takten",
+		 cmd_blink, 2, 1);

@@ -1,0 +1,38 @@
+/*
+ * Nur für die Bring-Up-Firmware: Ersatztakt für den ADS131M08, solange X1
+ * fehlt. PWM20 gibt 4 MHz auf P1.00 aus (XIAO D0, Lötauge A0/TP20).
+ * Draht von TP20 an TP15 (ADC_CLKIN). Die Board-Definition bleibt unverändert.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+#include <zephyr/dt-bindings/pwm/pwm.h>
+
+&pinctrl {
+	pwm20_bu_default: pwm20_bu_default {
+		group1 {
+			psels = <NRF_PSEL(PWM_OUT0, 1, 0)>;
+		};
+	};
+
+	pwm20_bu_sleep: pwm20_bu_sleep {
+		group1 {
+			psels = <NRF_PSEL(PWM_OUT0, 1, 0)>;
+			low-power-enable;
+		};
+	};
+};
+
+&pwm20 {
+	status = "okay";
+	pinctrl-0 = <&pwm20_bu_default>;
+	pinctrl-1 = <&pwm20_bu_sleep>;
+	pinctrl-names = "default", "sleep";
+};
+
+/ {
+	zephyr,user {
+		/* Periode 250 ns = 4 MHz; Kanal 0 von PWM20 */
+		pwms = <&pwm20 0 PWM_NSEC(250) PWM_POLARITY_NORMAL>;
+	};
+};
