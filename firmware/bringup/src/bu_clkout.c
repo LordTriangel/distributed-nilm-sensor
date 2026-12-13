@@ -2,10 +2,13 @@
  * Ersatztakt für den ADS131M08, solange X1 fehlt: PWM20 Kanal 0 auf P1.00
  * (Overlay boards/sensoreinheit_rev15_nrf54lm20a_cpuapp.overlay).
  *
- * PWM-Takt 16 MHz (PCLK16M). Periode 4 Takte, Puls 2 Takte = 4 MHz, 50 %.
- * 8 MHz bräuchte COUNTERTOP = 2; zulässig ist beim nRF52840 [3..32767]
- * (PWM-Registerbeschreibung COUNTERTOP), beim nRF54LM20A vermutlich gleich
- * [prüfen]. CLKIN im HR-Modus: 0,3-8,4 MHz, Tastgrad 40-60 %
+ * PWM-Takt 16 MHz bei PRESCALER DIV_1, COUNTERTOP 3..32767 [belegt,
+ * nrfx-MDK nrf54lm20a_types.h: PWM_COUNTERTOP_COUNTERTOP_Min 0x0003,
+ * PWM_PRESCALER_PRESCALER_DIV_1 "Divide by 1 (16 MHz)"]. Der Zephyr-Treiber
+ * pwm_nrfx.c nimmt 16 MHz, weil pwm20 im DT kein clocks-Attribut hat, und
+ * prüft das Minimum nicht selbst; deshalb das BUILD_ASSERT unten.
+ * Periode 4 Takte, Puls 2 Takte = 4 MHz, 50 %. 8 MHz bräuchte COUNTERTOP 2
+ * und geht nicht. CLKIN im HR-Modus: 0,3-8,4 MHz, Tastgrad 40-60 %
  * [belegt, SBAS950B 6.3]. Datenrate dann 4 MHz / 2 / 1024 = 1953 SPS.
  *
  * SPDX-License-Identifier: MIT
@@ -19,7 +22,14 @@
 #include "bu.h"
 
 #define USER_NODE DT_PATH(zephyr_user)
-#define PWM_CYCLES_PER_PERIOD (16000000 / CONFIG_BRINGUP_CLKOUT_HZ)
+#define PWM_CLK_HZ 16000000
+#define PWM_CYCLES_PER_PERIOD (PWM_CLK_HZ / CONFIG_BRINGUP_CLKOUT_HZ)
+
+BUILD_ASSERT(PWM_CYCLES_PER_PERIOD >= 3, "COUNTERTOP < 3 ist beim nRF54LM20A unzulässig");
+BUILD_ASSERT(PWM_CYCLES_PER_PERIOD * CONFIG_BRINGUP_CLKOUT_HZ == PWM_CLK_HZ,
+	     "Ersatztakt muss 16 MHz ganzzahlig teilen, sonst stimmt die DRDY-Sollperiode nicht");
+BUILD_ASSERT(CONFIG_BRINGUP_CLKOUT_HZ >= 300000 && CONFIG_BRINGUP_CLKOUT_HZ <= 8400000,
+	     "CLKIN HR-Modus 0,3-8,4 MHz (SBAS950B 6.3)");
 
 #if DT_NODE_HAS_PROP(USER_NODE, pwms)
 static const struct pwm_dt_spec clkout = PWM_DT_SPEC_GET(USER_NODE);

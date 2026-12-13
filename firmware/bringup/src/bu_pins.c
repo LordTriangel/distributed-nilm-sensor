@@ -72,9 +72,17 @@ int bu_pin_get_by_name(const char *name)
 	return s ? gpio_pin_get_raw(s->spec->port, s->spec->pin) : -EINVAL;
 }
 
+/*
+ * Ausgänge immer mit GPIO_INPUT: Beim nRF trennt der Zephyr-Treiber sonst den
+ * Eingangspuffer ab (gpio_nrfx.c, INPUT_DISCONNECT), und gpio_pin_get_raw
+ * liefert für einen Ausgang immer 0. So zeigt `bu pins` den echten Pegel am
+ * Pad, auch einen Kurzschluss gegen GND oder 3V3.
+ */
+#define BU_OUT (GPIO_OUTPUT | GPIO_INPUT)
+
 int bu_pin_set_raw(const struct gpio_dt_spec *s, int level)
 {
-	int err = gpio_pin_configure(s->port, s->pin, GPIO_OUTPUT);
+	int err = gpio_pin_configure(s->port, s->pin, BU_OUT);
 
 	return err ? err : gpio_pin_set_raw(s->port, s->pin, level);
 }
@@ -105,15 +113,21 @@ int bu_pins_init(void)
 			return -ENODEV;
 		}
 	}
-	/* X1 an (wie R13), SYNC/RESET inaktiv high (wie R4). CS bedient der SPI-Treiber. */
+	/* X1 an (wie R13), SYNC/RESET inaktiv high (wie R4). */
 	err |= bu_pin_set_raw(&bu_clk_en, 1);
+	/*
+	 * CS schaltet der SPI-Treiber (cs-gpios). Er hat den Pin beim Start als
+	 * reinen Ausgang konfiguriert; hier nur den Eingangspuffer dazu, damit
+	 * `bu pins` den Pegel zeigt. Inaktiv = high, wegen GPIO_ACTIVE_LOW.
+	 */
+	err |= gpio_pin_configure_dt(&bu_cs, GPIO_OUTPUT_INACTIVE | GPIO_INPUT);
 	err |= bu_pin_set_raw(&bu_sync, 1);
 	err |= gpio_pin_configure_dt(&bu_eh_on, GPIO_INPUT);
 	err |= gpio_pin_configure_dt(&btn_next, GPIO_INPUT);
 	err |= gpio_pin_configure_dt(&btn_ok, GPIO_INPUT);
-	err |= gpio_pin_configure_dt(&led_r, GPIO_OUTPUT_INACTIVE);
-	err |= gpio_pin_configure_dt(&led_g, GPIO_OUTPUT_INACTIVE);
-	err |= gpio_pin_configure_dt(&led_b, GPIO_OUTPUT_INACTIVE);
+	err |= gpio_pin_configure_dt(&led_r, GPIO_OUTPUT_INACTIVE | GPIO_INPUT);
+	err |= gpio_pin_configure_dt(&led_g, GPIO_OUTPUT_INACTIVE | GPIO_INPUT);
+	err |= gpio_pin_configure_dt(&led_b, GPIO_OUTPUT_INACTIVE | GPIO_INPUT);
 	return err ? -EIO : 0;
 }
 
@@ -169,7 +183,9 @@ static int cmd_set(const struct shell *sh, size_t argc, char **argv)
 		return -EINVAL;
 	}
 	if (val[0] == 'z') {
-		shell_print(sh, "%s -> hochohmig", name);
+		shell_print(sh, "%s -> hochohmig%s", name,
+			    (s->spec == &bu_cs) ? " (SPI zum ADC geht erst nach 'bu set cs 1' wieder)"
+						 : "");
 		return gpio_pin_configure(s->spec->port, s->spec->pin, GPIO_INPUT);
 	}
 	int level = (val[0] == '1');
@@ -210,7 +226,7 @@ static int cmd_blink(const struct shell *sh, size_t argc, char **argv)
 		shell_error(sh, "bu blink <clk_en|sync|cs|led_x> [1..1000 Hz] | bu blink off");
 		return -EINVAL;
 	}
-	(void)gpio_pin_configure(s->spec->port, s->spec->pin, GPIO_OUTPUT);
+	(void)gpio_pin_configure(s->spec->port, s->spec->pin, BU_OUT);
 	blink_sig = s;
 	k_timer_start(&blink_timer, K_USEC(500000 / hz), K_USEC(500000 / hz));
 	shell_print(sh, "%s taktet mit %d Hz (%s)", s->name, hz, s->net);
