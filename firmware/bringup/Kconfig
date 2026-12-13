@@ -16,8 +16,9 @@ config BRINGUP_CLKOUT_HZ
 	default 4000000
 	help
 	  PWM20 mit 16 MHz Basistakt, COUNTERTOP 4, Puls 2: 4 MHz, 50 %.
-	  8 MHz ginge nur mit COUNTERTOP 2, der kleinste zulässige Wert ist
-	  beim nRF52840 3 (PWM-Kapitel); beim nRF54LM20A [prüfen].
+	  8 MHz ginge nur mit COUNTERTOP 2; der kleinste zulässige Wert ist 3
+	  (nrfx-MDK nrf54lm20a_types.h, PWM_COUNTERTOP_COUNTERTOP_Min).
+	  Zulässig sind nur ganzzahlige Teiler von 16 MHz (BUILD_ASSERT).
 
 config BRINGUP_SPI_HZ
 	int "SCLK des ADS131M08 in Hz"

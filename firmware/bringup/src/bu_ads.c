@@ -250,10 +250,14 @@ static int cmd_reset(const struct shell *sh, size_t argc, char **argv)
 	if (argc > 1 && strcmp(argv[1], "cmd") == 0) {
 		uint8_t rx[ADS_FRAME_BYTES];
 
+		/* RESET wirkt erst am Ende des vollständigen Rahmens; danach
+		 * t_REGACQ = 5 us warten (SBAS950B 8.4.1.3, 6.7).
+		 */
 		err = bu_ads_frame(ADS_CMD_RESET, NULL, 0, NULL);
+		k_busy_wait(10);
 		err |= bu_ads_frame(ADS_CMD_NULL, NULL, 0, rx);
-		shell_print(sh, "RESET-Befehl, Antwort 0x%04x (Soll 0x%04x)", ads_word16(rx, 0),
-			    ADS_RESET_ACK);
+		shell_print(sh, "RESET-Befehl, Antwort 0x%04x (Soll 0x%04x; 0x0011 = Rahmen "
+			    "unvollständig, kein Reset)", ads_word16(rx, 0), ADS_RESET_ACK);
 		return err;
 	}
 	err = bu_ads_pin_reset();

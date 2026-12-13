@@ -2,7 +2,7 @@
 
 Stand 13.12.2026. Die Bring-Up-Firmware ist eine eigene Zephyr-Anwendung unter `firmware/bringup/`. Mit ihr wird eine frisch bestückte Platine Stufe für Stufe in Betrieb genommen. `bu all` prüft automatisch die Pads unter dem XIAO, den Takt, den ADS131M08 über SPI und die Akkuspannung und schreibt ein `PASS/FAIL`-Protokoll auf die Konsole. Messungen mit dem Multimeter (stromlos, Schienenspannungen) bleiben Handarbeit; die Liste dafür steht in Abschnitt 8.
 
-**Bauzustand:** Die Anwendung baut ohne Fehler und Warnungen mit sdk-zephyr `ncs-v3.4.2` (Zephyr 4.4.2), hal_nordic und Zephyr SDK 1.0.1 (FLASH 128 KB, RAM 23 KB). Gebaut wurde in der Cloud **ohne** die übrigen NCS-Module (sdk-nrf). Ein Build im lokalen NCS-Workspace steht aus. Die 7 Unit-Tests für `ads131m08_ll` laufen auf `native_sim/native/64` grün. Auf der Hardware ist nichts getestet.
+**Bauzustand (13.12.2026, zweite Prüfung):** Die Anwendung baut ohne Fehler und Warnungen im NCS-Aufbau wie lokal: Sysbuild, sdk-nrf `v3.4.2`, sdk-zephyr `ncs-v3.4.2` (Zephyr 4.4.2), sdk-hal_nordic `2a63cca` (Revision aus dem sdk-nrf-Manifest), nrfxlib, oberon-psa-crypto, mbedtls, Zephyr SDK 1.0.1. Das Board kommt über `zephyr/module.yml` des Repos. FLASH 130 KB, RAM 24 KB. Einzige Meldung ist `Deprecated symbol NRF_PLATFORM_LUMOS`, die auch die Sensor-App hat (kommt aus dem SoC, nicht von uns). Die 7 Unit-Tests für `ads131m08_ll` laufen auf `native_sim/native/64` grün. Nicht nachgestellt: die Windows-Toolchain selbst. Auf der Hardware ist nichts getestet.
 
 ## 1. Abgrenzung und Ablage
 
@@ -83,7 +83,8 @@ Startsequenz (`bu ads init`): MODE = 0x0110, CLOCK = 0xFF8E schreiben, beide zur
 Solange X1 fehlt (Lieferrückstand), liefert der nRF den ADC-Takt:
 
 - PWM20 Kanal 0 auf **P1.00** (XIAO D0, Lötauge A0/TP20), Overlay in `firmware/bringup/boards/`.
-- Der PWM-Takt ist 16 MHz (PCLK16M). Mit Periode 4 und Puls 2 ergeben sich **4 MHz bei 50 %**. 8 MHz bräuchte COUNTERTOP = 2. Beim nRF52840 ist COUNTERTOP nur von 3 bis 32767 zulässig [belegt, nRF52840 PS, PWM-Register COUNTERTOP]. Beim nRF54LM20A gilt vermutlich dieselbe Grenze [prüfen]. 8,192 MHz sind aus 16 MHz ohnehin nicht teilbar.
+- Der PWM-Takt ist 16 MHz (PRESCALER DIV_1). Mit Periode 4 und Puls 2 ergeben sich **4 MHz bei 50 %**. 8 MHz bräuchte COUNTERTOP = 2, zulässig ist beim nRF54LM20A aber 3 bis 32767 [belegt, nrfx-MDK `nrf54lm20a_types.h`: `PWM_COUNTERTOP_COUNTERTOP_Min 0x0003`]. Der Zephyr-Treiber prüft das nicht, deshalb steht in `bu_clkout.c` ein `BUILD_ASSERT`. 8,192 MHz sind aus 16 MHz ohnehin nicht teilbar.
+- P1.00 ist ein reiner GPIO. Der 32,768-kHz-Quarz liegt beim nRF54LM20A an P1.20/P1.21, NFC an P1.01/P1.02 [belegt, nRF54LM20 DK HW User Guide v0.3.4, Abschnitt 2.6, Tabellen 2 und 3]. Der Pin läuft mit starkem Treiber (H0H1).
 - 4 MHz liegen im HR-Bereich des ADS131M08 (0,3–8,4 MHz, Tastgrad 40–60 %). Die Datenrate ist dann 4 MHz / 2 / 1024 = 1953 SPS, die DRDY-Periode 512 µs.
 - Draht von TP20 an TP15 (`ADC_CLKIN`), die X1-Pads bleiben leer, R15 (100 kΩ nach GND) stört nicht.
 - `bu clkout on`, dann `bu all`. A4 ist mit Ersatztakt `SKIP`.
@@ -118,8 +119,24 @@ Abnahme auf der Hardware (offen): lokaler Build im NCS-Workspace, dann `bu all` 
 | U2 Pin 24 | `ADC_CAP` | > 0 V, Wert im Datenblatt nicht angegeben | – |
 | TP8 | `EH_ON_3V3` | 0 V ohne Harvest | [belegt, LTC3331 S. 14] |
 
-## 9. Noch offen [prüfen]
+## 9. Zweite Prüfung am 13.12.2026
 
-- COUNTERTOP-Untergrenze beim nRF54LM20A (Annahme wie nRF52840: 3).
-- Ob der ADS131M08 ohne CLKIN Register liefert. Das zeigt sich bei `bu ads id` ohne Takt.
-- Lage von `XTAL_DIS` im CLOCK-Register: Der Reset-Wert 0xFF0E ist belegt, die Bitlage stammt aus dem Softwareplan. Im Zweifel `bu ads rreg 3` nach `bu ads init` lesen.
+Gefunden und korrigiert:
+
+- **Pegel von Ausgängen lasen immer 0.** Der nRF-GPIO-Treiber trennt bei reinen Ausgängen den Eingangspuffer ab (`gpio_nrfx.c`, `INPUT_DISCONNECT`). `bu pins` und `bu get` hätten für `clk_en`, `sync`, `cs` und die LEDs immer 0 gezeigt. Jetzt sind alle Ausgänge zusätzlich Eingang und zeigen den echten Pegel am Pad.
+- **RESET-Befehl:** Zwischen RESET und dem nächsten Rahmen fehlte die Wartezeit t_REGACQ = 5 µs [belegt, SBAS950B 6.7, 8.4.1.3]. Jetzt 10 µs. Die Antwort 0x0011 statt 0xFF28 bedeutet: Rahmen unvollständig, kein Reset.
+- **OLED-Test:** Statt eines Lesezugriffs (den der SSD1306 über I2C nicht kann) wird jetzt „Display aus“ (0x00, 0xAE) geschrieben. Das ist der Zustand nach dem Einschalten ohnehin.
+- **Ersatztakt:** `BUILD_ASSERT` für COUNTERTOP ≥ 3, ganzzahligen Teiler von 16 MHz und den CLKIN-Bereich 0,3–8,4 MHz.
+
+Bestätigt:
+
+- Befehle RREG `101a aaaa annn nnnn`, WREG `011a …`, Quittung `010a aaaa ammm mmmm`, RESET-Antwort 0xFF28 [belegt, SBAS950B 8.5.1; ebenso Linux-Treiber `drivers/iio/adc/ti-ads131m02.c`, `reset_ack = 0xff28` für M08].
+- CRC-CCITT 0x1021, Startwert 0xFFFF, deckt alle Worte des Rahmens [belegt, SBAS950B 8.3.12].
+- CLOCK: `XTAL_DIS` = Bit 7, `EXTREF_EN` = Bit 6, nur bei den 32-Pin-Varianten M06/M08 [belegt, Linux-Treiber ebd.; Reset-Wert FF0Eh aus SBAS950B Tabelle 8-12]. `ADS_CLOCK_BRINGUP` = 0xFF8E setzt nur zusätzlich `XTAL_DIS`.
+- P3.06/P3.07 lösen Interrupts über GPIOTE20 aus (`gpio3` hat `gpiote-instance = <&gpiote20>`), GPIOTE20 ist im Board an.
+- Der nPM1300-Ladetreiber heißt in NCS v3.4.2 `npm13xx_charger`, die Kanäle aus `bu_power.c` gibt es dort.
+
+## 10. Noch offen [prüfen]
+
+- Ob der ADS131M08 ohne CLKIN Register liefert. Das Datenblatt sagt es nicht. Das zeigt sich bei `bu ads id` ohne Takt; A6 meldet dann `INFO` statt `FAIL`.
+- Pinfolge AO3401A (Ersatz für Q1): 1 = G, 2 = S, 3 = D laut Pinout-Übersicht components101; das AOS-Datenblatt war nicht maschinenlesbar. Vor dem Einlöten gegen den Q1-Footprint prüfen.

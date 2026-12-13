@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <stdlib.h>
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/drivers/sensor/npm13xx_charger.h>
@@ -54,8 +55,9 @@ static int cmd_power(const struct shell *sh, size_t argc, char **argv)
 		shell_error(sh, "nPM1300 nicht lesbar (%d)", err);
 		return err;
 	}
-	shell_print(sh, "VBAT %d mV, Strom %d uA, Temperatur %d.%d C (Festwiderstand 10k, kein NTC), "
-		    "Ladestatus 0x%02x", mv, ua, dc / 10, dc % 10, st);
+	shell_print(sh, "VBAT %d mV, Strom %d uA, Temperatur %s%d.%d C (Festwiderstand 10k, "
+		    "kein NTC), Ladestatus 0x%02x", mv, ua, dc < 0 ? "-" : "", abs(dc) / 10,
+		    abs(dc) % 10, st);
 	return 0;
 }
 SHELL_SUBCMD_ADD((bu), power, NULL, "Akku über den nPM1300", cmd_power, 1, 0);

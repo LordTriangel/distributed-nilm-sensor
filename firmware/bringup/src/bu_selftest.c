@@ -49,14 +49,20 @@ static bool wait_button(const char *name, uint32_t ms)
 	return false;
 }
 
+/*
+ * Schreibt Steuerbyte 0x00 (Kommando folgt) und 0xAE (Display aus, ohnehin der
+ * Zustand nach Power-on). Ein Lesezugriff wäre unsauber: Der SSD1306 kann im
+ * I2C-Modus nicht gelesen werden [prüfen, SSD1306-Datenblatt Abschnitt 8.1.5].
+ * Der nRF-TWIM meldet einen Fehler, wenn die Adresse nicht quittiert wird.
+ */
 int bu_oled_probe(void)
 {
-	uint8_t b;
+	static const uint8_t display_off[] = { 0x00, 0xAE };
 
 	if (!device_is_ready(i2c)) {
 		return -ENODEV;
 	}
-	return i2c_read(i2c, &b, 1, 0x3C);
+	return i2c_write(i2c, display_off, sizeof(display_off), 0x3C);
 }
 
 static int cmd_all(const struct shell *sh, size_t argc, char **argv)

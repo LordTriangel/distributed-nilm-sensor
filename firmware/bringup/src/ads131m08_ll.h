@@ -64,7 +64,13 @@
 /* Startwert für die Bring-Up: wie Reset, aber RESET-Bit gelöscht */
 #define ADS_MODE_BRINGUP    (ADS_MODE_WLEN_24 | ADS_MODE_TIMEOUT) /* 0x0110 */
 
-/* CLOCK-Bits. XTAL_DIS Bit 7 laut Softwareplan 4.3 (am 30.11. gegen S. 55 geprüft) */
+/*
+ * CLOCK-Bits: 15:8 CH7_EN..CH0_EN, 7 XTAL_DIS, 6 EXTREF_EN, 4:2 OSR, 1:0 PWR,
+ * Reset 0xFF0E [belegt, SBAS950B Registertabelle 8-12: Reset FF0Eh, oberes
+ * Byte CHn_EN, OSR/PWR unten; Bitlage XTAL_DIS = 7 und EXTREF_EN = 6 zusätzlich
+ * aus dem Linux-Treiber drivers/iio/adc/ti-ads131m02.c, der beide Bits nur bei
+ * den 32-Pin-Varianten M06/M08 setzt]. XTAL_DIS = 1, weil CLKIN von außen kommt.
+ */
 #define ADS_CLOCK_CH_ALL    0xFF00u
 #define ADS_CLOCK_XTAL_DIS  (1u << 7)
 #define ADS_CLOCK_OSR_1024  (3u << 2)
@@ -115,7 +121,8 @@ int32_t ads_channel(const uint8_t frame[ADS_FRAME_BYTES], unsigned int k);
 
 /*
  * Ausgangs-CRC prüfen: CRC über Wort 0..8 muss den oberen 16 bit von
- * Wort 9 entsprechen [prüfen SBAS950B 8.3.12: Abdeckung des Ausgangs-CRC].
+ * Wort 9 entsprechen [belegt, SBAS950B 8.3.12: der CRC deckt alle Worte des
+ * Rahmens ab, einschließlich Füllbits].
  */
 bool ads_frame_crc_ok(const uint8_t frame[ADS_FRAME_BYTES]);
 
