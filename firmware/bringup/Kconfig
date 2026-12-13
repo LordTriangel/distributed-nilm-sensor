@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT
+
+mainmenu "NILM-Sensoreinheit Bring-Up"
+
+menu "Bring-Up"
+
+config BRINGUP_ADC_CLK_HZ
+	int "Frequenz von X1 in Hz"
+	default 8192000
+	help
+	  Bestückter Oszillator X1. 8192000 = HR-Modus (E1). Daraus folgt die
+	  erwartete DRDY-Periode 2 * OSR / f = 250 us bei OSR 1024.
+
+config BRINGUP_CLKOUT_HZ
+	int "Frequenz des Ersatztakts an P1.00 in Hz"
+	default 4000000
+	help
+	  PWM20 mit 16 MHz Basistakt, COUNTERTOP 4, Puls 2: 4 MHz, 50 %.
+	  8 MHz ginge nur mit COUNTERTOP 2, der kleinste zulässige Wert ist
+	  beim nRF52840 3 (PWM-Kapitel); beim nRF54LM20A [prüfen].
+
+config BRINGUP_SPI_HZ
+	int "SCLK des ADS131M08 in Hz"
+	default 2000000
+	help
+	  2 MHz: ein Rahmen (30 Byte) dauert 120 us und passt in die 250 us
+	  einer Wandlung bei 4 kSPS. Datenblatt erlaubt bis ca. 25 MHz
+	  (t_c(SC) >= 40 ns bei DVDD 2,7-3,6 V, SBAS950B Abschnitt 6.6).
+
+endmenu
+
+source "Kconfig.zephyr"

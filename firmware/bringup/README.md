@@ -1,0 +1,39 @@
+# Bring-Up-Firmware
+
+Inbetriebnahme einer frisch bestückten Sensoreinheit (PCB Rev. 1.5). Plan, Prüfungen und Begründungen: `docs/bringup/BRINGUP-FIRMWARE-PLAN.md`.
+
+Die Anwendung nutzt die Board-Definition aus `../sensor/boards/` (über `BOARD_ROOT`) und ändert sie nicht. Zusätzlich gibt es nur ein Overlay für den Ersatztakt (PWM20 auf P1.00).
+
+## Bauen und Flashen
+
+Aus `C:\nilm` in der Toolchain-Shell (NCS v3.4.2):
+
+```
+west build -b sensoreinheit_rev15/nrf54lm20a/cpuapp distributed-nilm-sensor/firmware/bringup -d build/bringup
+west flash -d build/bringup --openocd C:/nordic/openocd/xpack-openocd-0.12.0-7/bin/openocd.exe
+```
+
+Konsole wie beim Sensor-Build: COM-Port des XIAO, 115200 Baud.
+
+## Tests (ohne Hardware)
+
+```
+west twister -T distributed-nilm-sensor/firmware/bringup/tests -p native_sim
+```
+
+## Befehle
+
+| Befehl | Zweck |
+|---|---|
+| `bu info` | Board, Build, Reset-Grund, Soll-Takt |
+| `bu pins` | alle Signale mit Pegel, XIAO-Pad und Netz |
+| `bu set <signal> <0\|1\|z>` / `bu get <signal>` | Pegel setzen und lesen (physikalisch) |
+| `bu blink <signal> [Hz]` / `bu blink off` | Ausgang dauerhaft takten, zum Messen am TP |
+| `bu drdy [ms]` | DRDY-Flanken zählen, Periode messen |
+| `bu clkout on\|off` | Ersatztakt 4 MHz an P1.00 (A0/TP20), solange X1 fehlt |
+| `bu ads id\|rreg\|wreg\|reset [cmd]\|init\|stats [ms]\|dump [n]\|burst [ms]` | ADS131M08 |
+| `bu power` | VBAT und Ladestatus vom nPM1300 |
+| `bu oled` | OLED versorgen und an 0x3C abfragen |
+| `bu all [i]` | alle automatischen Prüfungen A1–A12, `i` = mit Tastern |
+
+Ohne X1: Draht von TP20 (A0) an TP15 (CLKIN), dann `bu clkout on` und `bu all`.

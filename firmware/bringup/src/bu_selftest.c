@@ -1,0 +1,234 @@
+/*
+ * "bu all": automatische Prüfungen A1-A12 (Plan, Abschnitt 4).
+ * Jede Prüfung meldet PASS, FAIL, SKIP oder INFO mit Messwert.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+#include <stdlib.h>
+#include <zephyr/kernel.h>
+#include <zephyr/drivers/i2c.h>
+#include <zephyr/shell/shell.h>
+
+#include "ads131m08_ll.h"
+#include "bu.h"
+
+enum res { PASS, FAIL, SKIP, INFO };
+static const char *const res_txt[] = { "PASS", "FAIL", "SKIP", "INFO" };
+
+static const struct device *const i2c = DEVICE_DT_GET(DT_NODELABEL(i2c22));
+
+struct tally {
+	int n[4];
+};
+
+static void report(const struct shell *sh, struct tally *t, const char *id, enum res r,
+		   const char *what, const char *detail)
+{
+	t->n[r]++;
+	shell_print(sh, "%-4s %-4s %-44s %s", id, res_txt[r], what, detail);
+}
+
+static bool period_ok(uint32_t meas, uint32_t soll)
+{
+	uint32_t tol = soll / 100; /* ±1 % */
+
+	return meas + tol >= soll && meas <= soll + tol;
+}
+
+static bool wait_button(const char *name, uint32_t ms)
+{
+	int64_t end = k_uptime_get() + ms;
+
+	while (k_uptime_get() < end) {
+		if (bu_pin_get_by_name(name) == 0) { /* Taster aktiv low */
+			return true;
+		}
+		k_msleep(10);
+	}
+	return false;
+}
+
+int bu_oled_probe(void)
+{
+	uint8_t b;
+
+	if (!device_is_ready(i2c)) {
+		return -ENODEV;
+	}
+	return i2c_read(i2c, &b, 1, 0x3C);
+}
+
+static int cmd_all(const struct shell *sh, size_t argc, char **argv)
+{
+	struct tally t = { 0 };
+	char d[64];
+	bool clk = false;
+	bool spi = false;
+	uint32_t period;
+	uint32_t n;
+	uint16_t v;
+
+	ARG_UNUSED(argv);
+	bool interactive = (argc > 1);
+
+	shell_print(sh, "Bring-Up-Prüfung, Takt: %s",
+		    bu_clkout_active() ? "Ersatztakt P1.00" : "X1");
+	shell_print(sh, "Nr   Erg. Prüfung                                      Messwert");
+
+	/* A1 nPM1300 / BAT+ */
+	{
+		int32_t mv, ua, dc, st;
+		int err = bu_power_read(&mv, &ua, &dc, &st);
+
+		if (err) {
+			snprintk(d, sizeof(d), "Fehler %d", err);
+			report(sh, &t, "A1", FAIL, "nPM1300 antwortet, VBAT plausibel", d);
+		} else {
+			snprintk(d, sizeof(d), "VBAT %d mV", mv);
+			report(sh, &t, "A1", (mv >= 3000 && mv <= 4300) ? PASS : FAIL,
+			       "nPM1300 antwortet, VBAT 3,0-4,3 V", d);
+		}
+	}
+
+	/* A2/A3 DRDY */
+	n = bu_drdy_count(50, &period);
+	snprintk(d, sizeof(d), "%u Flanken / 50 ms", n);
+	clk = n > 50; /* 50 ms: 200 bei 250 us, 97 bei 512 us */
+	report(sh, &t, "A2", clk ? PASS : FAIL, "DRDY pulst (D18, Takt, AVDD/DVDD)", d);
+	if (clk) {
+		snprintk(d, sizeof(d), "%u ns, Soll %u ns", period, bu_expected_drdy_ns());
+		report(sh, &t, "A3", period_ok(period, bu_expected_drdy_ns()) ? PASS : FAIL,
+		       "DRDY-Periode +-1 %", d);
+	} else {
+		report(sh, &t, "A3", SKIP, "DRDY-Periode", "kein Takt");
+	}
+
+	/* A6 ID (auch ohne Takt versuchen; ob SPI ohne CLKIN antwortet: [prüfen]) */
+	if (bu_ads_rreg(ADS_REG_ID, &v) == 0) {
+		snprintk(d, sizeof(d), "ID 0x%04x", v);
+		spi = ((v & 0xFF00u) == 0x2800u);
+		report(sh, &t, "A6", spi ? PASS : (clk ? FAIL : INFO),
+		       "ID lesen (CS D17, SCLK D8, MISO D9, MOSI D10)", d);
+	} else {
+		report(sh, &t, "A6", FAIL, "ID lesen", "SPI-Fehler");
+	}
+
+	/* A7 Register schreiben/lesen */
+	if (spi) {
+		int err = bu_ads_wreg(ADS_REG_GAIN1, 0x1234);
+
+		err |= bu_ads_rreg(ADS_REG_GAIN1, &v);
+		snprintk(d, sizeof(d), "GAIN1 0x%04x, Soll 0x1234", v);
+		report(sh, &t, "A7", (!err && v == 0x1234) ? PASS : FAIL,
+		       "Register schreiben und zurücklesen", d);
+		(void)bu_ads_wreg(ADS_REG_GAIN1, ADS_RESET_GAIN1);
+	} else {
+		report(sh, &t, "A7", SKIP, "Register schreiben und zurücklesen", "ID falsch");
+	}
+
+	/* A5 SYNC/RESET: RESET-Bit löschen, Pin-Reset, Bit muss wieder stehen */
+	if (spi && clk) {
+		uint16_t s1 = 0, s2 = 0;
+
+		(void)bu_ads_wreg(ADS_REG_MODE, ADS_MODE_BRINGUP);
+		(void)bu_ads_status(&s1);
+		(void)bu_ads_pin_reset();
+		(void)bu_ads_status(&s2);
+		snprintk(d, sizeof(d), "STATUS 0x%04x -> 0x%04x", s1, s2);
+		report(sh, &t, "A5", (!(s1 & ADS_STATUS_RESET) && (s2 & ADS_STATUS_RESET)) ? PASS
+											     : FAIL,
+		       "SYNC/RESET (D16) setzt den ADC zurück", d);
+	} else {
+		report(sh, &t, "A5", SKIP, "SYNC/RESET (D16)", "kein Takt oder SPI");
+	}
+
+	/* A4 clk_en: nur mit X1 */
+	if (clk && !bu_clkout_active()) {
+		uint32_t off, on;
+
+		bu_pin_set_raw(&bu_clk_en, 0);
+		k_msleep(2);
+		off = bu_drdy_count(10, NULL);
+		bu_pin_set_raw(&bu_clk_en, 1);
+		k_msleep(10); /* Anlauf X1 <= 5 ms [belegt, ECS-2520MV-Datenblatt] */
+		on = bu_drdy_count(10, NULL);
+		snprintk(d, sizeof(d), "aus: %u, an: %u Flanken / 10 ms", off, on);
+		report(sh, &t, "A4", (off == 0 && on > 20) ? PASS : FAIL,
+		       "clk_en (D12) schaltet X1", d);
+	} else {
+		report(sh, &t, "A4", SKIP, "clk_en (D12) schaltet X1",
+		       bu_clkout_active() ? "Ersatztakt aktiv" : "kein Takt");
+	}
+
+	/* A8/A9 Datenstrom */
+	if (spi && clk && bu_ads_configure() == 0) {
+		struct bu_ads_stats st;
+		int err = bu_ads_collect(500, &st);
+
+		snprintk(d, sizeof(d), "%u Rahmen, %u CRC-Fehler, %u DRDY", st.frames,
+			 st.crc_errors, st.drdy_edges);
+		report(sh, &t, "A8", (!err && st.crc_errors == 0 && st.frames > 0) ? PASS : FAIL,
+		       "Ausgangs-CRC über 500 ms", d);
+		for (int k = 0; k < 8 && !err; k++) {
+			char id[6];
+			/* [Schätzung] Grenzen: Rauschen HR/OSR 1024 laut Datenblatt ~37 LSB eff. */
+			bool ok = st.rms[k] < 200.0 && st.mean[k] > -2000.0 && st.mean[k] < 2000.0;
+
+			snprintk(id, sizeof(id), "A9.%d", k);
+			snprintk(d, sizeof(d), "Mittel %.0f, Rauschen %.1f LSB", st.mean[k],
+				 st.rms[k]);
+			report(sh, &t, id, ok ? PASS : FAIL, "Kanal ohne SCT: Offset, Rauschen", d);
+		}
+	} else {
+		report(sh, &t, "A8", SKIP, "Ausgangs-CRC", "kein Takt, SPI oder Init");
+		report(sh, &t, "A9", SKIP, "Rauschen je Kanal", "kein Takt, SPI oder Init");
+	}
+
+	/* A10 EH_ON */
+	snprintk(d, sizeof(d), "Pegel %d", gpio_pin_get_raw(bu_eh_on.port, bu_eh_on.pin));
+	report(sh, &t, "A10", INFO, "EH_ON (D11), ohne Harvest 0 erwartet", d);
+
+	/* A11 Taster, nur interaktiv (bu all i) */
+	if (interactive) {
+		shell_print(sh, "     SW1 (NEXT) drücken ...");
+		report(sh, &t, "A11", wait_button("btn_next", 10000) ? PASS : FAIL,
+		       "Taster SW1 (D6)", "");
+		shell_print(sh, "     SW2 (OK) drücken ...");
+		report(sh, &t, "A11", wait_button("btn_ok", 10000) ? PASS : FAIL,
+		       "Taster SW2 (D7)", "");
+	} else {
+		report(sh, &t, "A11", SKIP, "Taster", "nur mit 'bu all i'");
+	}
+
+	/* A12 OLED: braucht U5 und gestecktes Modul */
+	if (bu_oled_power(true) == 0) {
+		k_msleep(50);
+		int err = bu_oled_probe();
+
+		snprintk(d, sizeof(d), "I2C 0x3C: %s", err ? "keine Antwort" : "ACK");
+		report(sh, &t, "A12", err ? INFO : PASS, "OLED_EN (D15), U5, OLED", d);
+		(void)bu_oled_power(false);
+	} else {
+		report(sh, &t, "A12", SKIP, "OLED", "Regler nicht bereit");
+	}
+
+	shell_print(sh, "Summe: %d PASS, %d FAIL, %d SKIP, %d INFO", t.n[PASS], t.n[FAIL],
+		    t.n[SKIP], t.n[INFO]);
+	return t.n[FAIL] ? -EIO : 0;
+}
+SHELL_SUBCMD_ADD((bu), all, NULL, "bu all [i]: alle Prüfungen (i = mit Tastern)", cmd_all, 1, 1);
+
+static int cmd_oled(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+	int err = bu_oled_power(true);
+
+	k_msleep(50);
+	err = err ? err : bu_oled_probe();
+	shell_print(sh, "OLED an 0x3C: %s (%d). OLED_EN bleibt an, aus mit 'bu set oled_en 0'",
+		    err ? "keine Antwort" : "ACK", err);
+	return 0;
+}
+SHELL_SUBCMD_ADD((bu), oled, NULL, "OLED versorgen und an 0x3C abfragen", cmd_oled, 1, 0);

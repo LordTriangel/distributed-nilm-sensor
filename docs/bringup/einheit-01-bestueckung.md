@@ -35,14 +35,19 @@ R2 (33 Ω an `ADC_DOUT`) ist auf dem Foto nicht zuzuordnen [prüfen].
 
 ## R10: 680 Ω oder 820 Ω statt 750 Ω
 
-R10 legt den Ladestrom aus der Ernte fest. Er fließt von `LTC_CHARGE` (≈ 4,7 V, aus `VIN2`) über R10 nach `LTC_BBIN` ≈ VBAT. Mit 750 Ω ergeben sich ≈ 2,0 mA bei 3,2 V und ≈ 0,7 mA bei 4,2 V. Daraus ergibt sich eine Quellspannung von ≈ 4,7 V [Schätzung, zurückgerechnet aus diesen Werten].
+R10 legt den Ladestrom aus der Ernte fest. Der LTC3331 verbindet CHARGE nur dann mit VIN2 (4,8 V), wenn der Harvest-Buck schläft. Der Strom über den CHARGE-Pin ist auf **2 mA** begrenzt (S. 26, elektrische Tabelle S. 5: 1–2 mA). Das Datenblatt gibt die Auslegung an [belegt, LTC3331 Rev. C, S. 26]:
 
-| R10 | I bei VBAT 3,2 V | I bei VBAT 4,2 V | Abweichung |
+R_CHARGE = (4,8 V − V_LBD) / I_CHARGE − 60 Ω   (60 Ω = Widerstand der internen PMOS-Schalter)
+
+Mit V_LBD = 3,20 V (LBSEL = 1, FLOAT 4,2 V, Tab. 2) und I_CHARGE = 2 mA ergibt sich R_CHARGE = 740 Ω. Daher stammen die 750 Ω.
+
+| R10 | I bei VBAT 3,2 V | I bei VBAT 4,2 V | Bewertung |
 |---|---|---|---|
-| 680 Ω | ≈ 2,2 mA | ≈ 0,74 mA | +10 % |
-| 750 Ω (Soll) | ≈ 2,0 mA | ≈ 0,67 mA | – |
-| 820 Ω | ≈ 1,8 mA | ≈ 0,61 mA | −9 % |
+| 680 Ω | 2,16 mA | 0,81 mA | **nicht verwenden**: über der 2-mA-Grenze des CHARGE-Pins |
+| 750 Ω (Soll) | 1,98 mA | 0,74 mA | Auslegung |
+| 820 Ω | 1,82 mA | 0,68 mA | zulässig, 8 % weniger Ladestrom |
+| 2 × 1,5 kΩ parallel | 1,98 mA | 0,74 mA | exakt wie Soll |
 
-[Schätzung, I = (4,7 V − VBAT) / R10]
+[Schätzung, I = (4,8 V − VBAT) / (R10 + 60 Ω)]
 
-Empfehlung: **820 Ω**, oder exakt 750 Ω aus zwei 1,5 kΩ parallel (huckepack gelötet). Mit dem größeren Widerstand bleibt der Strom unter dem ausgelegten Wert. Die Grenze des CHARGE-Pfads im LTC3331-Datenblatt ist vor einer Änderung der Auslegung zu prüfen [prüfen]. Die Ernteleistung ändert sich dadurch nur um wenige Prozent. Der Analogteil wird über `LTC_VOUT` ohnehin direkt aus der Ernte versorgt und hängt nicht an R10.
+Empfehlung: **820 Ω** oder zwei 1,5 kΩ huckepack. Für den Bring-Up kann R10 leer bleiben, er wirkt nur beim Laden aus der Ernte.
