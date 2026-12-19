@@ -223,6 +223,18 @@ def parse_cal(text: str | None) -> dict[int, float]:
     return cal
 
 
+# Fehlermeldungen von bu cap (firmware/bringup/src/bu_cap.c), bei denen nichts mehr kommt
+FW_ERRORS = ("keine Auslösung", " ms bei ", "kein DRDY", "Lesefehler", "Kanalmaske leer",
+             "kein Mitschnitt", "command not found", "wrong parameter count")
+
+
+def _check_fw_error(line: str) -> None:
+    clean = ANSI.sub("", line).strip()
+    for pat in FW_ERRORS:
+        if pat in clean:
+            raise CaptureError(f"Firmware meldet: {clean}")
+
+
 def _read_until(ser, marker: str, timeout_s: float, keep: list[str] | None = None) -> str:
     end = time.monotonic() + timeout_s
     buf = ""
@@ -235,6 +247,7 @@ def _read_until(ser, marker: str, timeout_s: float, keep: list[str] | None = Non
             keep.append(chunk)
         if marker in ANSI.sub("", chunk):
             return chunk
+        _check_fw_error(chunk)
     raise CaptureError(f"Zeitüberschreitung, '{marker}' nicht gesehen (letzte Zeile: {buf.strip()!r})")
 
 
