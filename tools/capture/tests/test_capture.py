@@ -1,0 +1,101 @@
+"""Tests für tools/capture/capture.py ohne Hardware: Ausgabe der Firmware
+nachbilden (Format aus firmware/bringup/src/bu_cap.c, cmd_out) und zurücklesen.
+
+SPDX-License-Identifier: MIT
+"""
+
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import capture  # noqa: E402
+
+LSB_NV = 143.0511474609375
+PERIOD_NS = 250000
+A_PER_LSB = LSB_NV * 1e-9 * 2000 / 32.0
+
+
+def firmware_output(samples, mask, trig=-1, pre=0, echo=True):
+    """samples[frame][kanal_index] als LSB, gibt Zeilen wie die Shell zurück."""
+    chans = [k for k in range(8) if mask & (1 << k)]
+    data = bytearray()
+    for frame in samples:
+        for v in frame:
+            data += (v & 0xFFFFFF).to_bytes(3, "big")
+    lines = []
+    if echo:
+        lines.append("\x1b[1;32muart:~$ \x1b[mbu cap out")
+    lines.append(
+        f"CAP HDR v=1 frames={len(samples)} mask=0x{mask:02x} nch={len(chans)} period_ns={PERIOD_NS} "
+        f"lsb_nv={LSB_NV:.6f} ratio=2000 burden_mohm=32000 pre={pre} trig={trig} trig_ma=0 crc=0 clip=0 missed=0")
+    for off in range(0, len(data), 48):
+        chunk = data[off:off + 48]
+        lines.append(f"CAP D {off:06x} {chunk.hex()} {sum(chunk) & 0xFFFF:04x}")
+    lines.append(f"CAP END lines={math.ceil(len(data) / 48)} bytes={len(data)}")
+    lines.append("uart:~$ ")
+    return lines
+
+
+def sine(i_rms, n, phase=0.0):
+    amp = i_rms * math.sqrt(2) / A_PER_LSB
+    return [round(amp * math.sin(2 * math.pi * 50 * k * PERIOD_NS * 1e-9 + phase)) for k in range(n)]
+
+
+def test_roundtrip_values_and_sign():
+    samples = [[0, -1], [8388607, -8388608], [12345, -12345]]
+    cap = capture.parse_lines(firmware_output(samples, mask=0b1001))
+    assert cap.channels == [0, 3]
+    assert cap.raw == [[0, 8388607, 12345], [-1, -8388608, -12345]]
+
+
+def test_rms_of_sine_matches():
+    n = 8000  # 2 s
+    s = sine(5.0, n)
+    cap = capture.parse_lines(firmware_output([[v] for v in s], mask=0x01))
+    res = capture.analyse(cap)["CH0"]
+    assert res["rms_total_a"] == pytest.approx(5.0, rel=1e-4)
+    assert res["rms_end_a"] == pytest.approx(5.0, rel=1e-4)
+    assert res["peak_a"] == pytest.approx(5.0 * math.sqrt(2), rel=1e-3)
+
+
+def test_inrush_ratio_and_calibration():
+    n, pre = 4000, 800
+    s = [0] * pre + sine(1.0, n - pre)
+    # Einschaltspitze: erste Halbwelle zehnfach
+    for k in range(pre, pre + 40):
+        s[k] *= 10
+    cap = capture.parse_lines(firmware_output([[v] for v in s], mask=0x01, trig=pre, pre=pre))
+    res = capture.analyse(cap, cal={0: 1.02})["CH0"]
+    assert res["rms_end_a"] == pytest.approx(1.02, rel=1e-3)
+    assert res["peak_to_end_rms"] == pytest.approx(10 * math.sqrt(2), rel=0.02)
+
+
+def test_checksum_error_detected():
+    lines = firmware_output([[1, 2]] * 40, mask=0x03)
+    bad = list(lines)
+    i = next(i for i, line in enumerate(bad) if line.startswith("CAP D 000000"))
+    parts = bad[i].split()
+    parts[4] = f"{(int(parts[4], 16) + 1) & 0xFFFF:04x}"
+    bad[i] = " ".join(parts)
+    with pytest.raises(capture.CaptureError, match="Prüfsumme"):
+        capture.parse_lines(bad)
+
+
+def test_missing_line_and_end_detected():
+    lines = firmware_output([[1, 2, 3]] * 100, mask=0x07)
+    with pytest.raises(capture.CaptureError, match="Lücke"):
+        capture.parse_lines([line for line in lines if not line.startswith("CAP D 000030")])
+    with pytest.raises(capture.CaptureError, match="CAP END"):
+        capture.parse_lines([line for line in lines if not line.startswith("CAP END")])
+
+
+def test_save_writes_csv_and_json(tmp_path):
+    s = sine(2.0, 400)
+    cap = capture.parse_lines(firmware_output([[v] for v in s], mask=0x04))
+    summary = capture.save(cap, tmp_path / "x")
+    assert (tmp_path / "x.csv").read_text().splitlines()[0] == "t_s;CH2_A"
+    assert "CH2" in summary["kanaele"]
+    assert (tmp_path / "x.json").exists()

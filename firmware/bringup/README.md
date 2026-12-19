@@ -34,6 +34,9 @@ west twister -T distributed-nilm-sensor/firmware/bringup/tests -p native_sim
 | `bu ads id\|rreg\|wreg\|reset [cmd]\|init\|stats [ms]\|dump [n]\|burst [ms]` | ADS131M08 |
 | `bu power` | VBAT und Ladestatus vom nPM1300 |
 | `bu oled` | OLED versorgen und an 0x3C abfragen |
+| `bu cap rms [ms]` | AC-Effektivwert je Kanal in µV und A primär (unkalibriert), Spitze, Scheitelfaktor |
+| `bu cap run <ms> [maske] [mA] [vor_ms] [timeout_s]` | Mitschnitt in den RAM; mit `mA` > 0 auf Einschaltflanke warten (Grundlinie 100 ms bei ausgeschalteter Last) |
+| `bu cap out` / `bu cap info` | Mitschnitt als Hex-Zeilen ausgeben (für `tools/capture/capture.py`) / Kopfzeile |
 | `bu all [i]` | alle automatischen Prüfungen A1–A12, `i` = mit Tastern |
 
 Ohne X1: Draht von TP20 (A0) an TP15 (CLKIN), dann `bu clkout on` und `bu all`.

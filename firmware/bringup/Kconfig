@@ -28,6 +28,29 @@ config BRINGUP_SPI_HZ
 	  einer Wandlung bei 4 kSPS. Datenblatt erlaubt bis ca. 25 MHz
 	  (t_c(SC) >= 40 ns bei DVDD 2,7-3,6 V, SBAS950B Abschnitt 6.6).
 
+config BRINGUP_CT_RATIO
+	int "Übersetzung des Stromwandlers (n : 1)"
+	default 2000
+	help
+	  SCT-013-000, 100 A : 50 mA = 2000 : 1 [belegt, YHDC-Datenblatt,
+	  PROJEKTSTAND 3.2]. Nur für die Anzeige in A; kalibriert wird auf dem PC.
+
+config BRINGUP_BURDEN_MOHM
+	int "Bürde je Kanal in mOhm"
+	default 32000
+	help
+	  2 x 16 Ohm, Mitte an GND (R2nn/R3nn, PROJEKTSTAND 3.2). Vollausschlag
+	  +-1,2 V entspricht damit 75 A Spitze bzw. etwa 53 A eff. primär.
+
+config BRINGUP_CAP_BUF_KB
+	int "RAM-Puffer für 'bu cap run' in KiB"
+	default 384
+	help
+	  384 KiB reichen für 4 s mit 8 Kanälen oder 32 s mit einem Kanal bei
+	  4 kSPS (3 Byte je Kanal und Rahmen). Der nRF54LM20A hat 511 KiB RAM,
+	  die Anwendung braucht ohne Puffer etwa 24 KiB [belegt, Bring-Up-Protokoll
+	  19.12.2026, west build].
+
 endmenu
 
 source "Kconfig.zephyr"
