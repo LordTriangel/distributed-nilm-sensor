@@ -117,5 +117,5 @@ def test_firmware_error_aborts_immediately():
 
 
 def test_marker_found():
-    ser = FakeSerial(["warte auf |I| > 300 mA\r\n", "CAP DONE frames=1 trig=0\r\n"])
+    ser = FakeSerial(["warte auf |I| > 300 mA (33557 LSB) auf Maske 0x01, höchstens 60 s\r\n", "CAP DONE frames=1 trig=0\r\n"])
     assert "CAP DONE" in capture._read_until(ser, "CAP DONE", 5)
