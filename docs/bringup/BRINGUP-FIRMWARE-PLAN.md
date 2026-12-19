@@ -140,3 +140,24 @@ Bestätigt:
 
 - Ob der ADS131M08 ohne CLKIN Register liefert. Das Datenblatt sagt es nicht. Das zeigt sich bei `bu ads id` ohne Takt; A6 meldet dann `INFO` statt `FAIL`.
 - Pinfolge AO3401A (Ersatz für Q1): 1 = G, 2 = S, 3 = D laut Pinout-Übersicht components101; das AOS-Datenblatt war nicht maschinenlesbar. Vor dem Einlöten gegen den Q1-Footprint prüfen.
+
+## 11. Messkette mit SCT und Referenzgerät (`bu cap`, ab 19.12.2026)
+
+Nächster Schritt nach `bu all`: echtes Signal durch Wandler, Bürde und ADC. Das ist die Abnahme von M1 im Softwareplan (Effektivwert gegen Referenz < 2 %), hier noch mit Stufe A (ein Rahmen je DRDY über den Zephyr-SPI-Treiber).
+
+| Befehl | Zweck |
+|---|---|
+| `bu cap rms [ms]` | AC-Effektivwert je Kanal (Mittelwert abgezogen) über ganze Netzperioden, in µV und A primär, dazu Spitze und Scheitelfaktor |
+| `bu cap run <ms> [maske] [mA] [vor_ms] [timeout_s]` | Mitschnitt der Rohwerte in den RAM (384 KiB: 4 s mit 8 Kanälen, 32 s mit einem). Mit `mA` > 0: 100 ms Grundlinie bei ausgeschalteter Last, dann Auslösung, sobald ein Kanal um mehr als `mA` abweicht; `vor_ms` Vorlauf (Standard 200 ms) |
+| `bu cap out` | Ausgabe als Hex-Zeilen mit Prüfsumme, gelesen von `tools/capture/capture.py` |
+
+Umrechnung in A mit Nennwerten: SCT-013-000 2000 : 1, Bürde 32 Ω, also 62,5 A/V und ≈ 8,9 µA je LSB [Schätzung aus Nennwerten, Kconfig `BRINGUP_CT_RATIO`, `BRINGUP_BURDEN_MOHM`]. Vollausschlag ±1,2 V = 75 A Spitze. Wandler- und Gain-Fehler sind nicht enthalten; die Korrekturfaktoren je Kanal kommen aus der Vergleichsmessung (`capture.py --cal`).
+
+Vorgehen:
+
+1. Netzleitungs-Adapter mit getrenntem L-Leiter (fertiger „Line Splitter“ für Stromzangen), keine selbst aufgetrennte Leitung. SCT und Referenz-Stromzange um denselben Leiter.
+2. Ohmsche Last zuerst (Wasserkocher, Heizlüfter): `bu cap rms 1000` gegen True-RMS-Zange, je Kanal. Ziel < 2 %. Für kleine Ströme n Windungen durch den SCT (Anzeige / n).
+3. Mehrere Stromstufen (≈ 0,05 / 0,5 / 2 / 8 A) für die Linearität des SCT mit 32 Ω statt der spezifizierten 10 Ω (PROJEKTSTAND Offener Punkt 4).
+4. Verbraucher mit Einschaltstrom (LED-Lampe, Schaltnetzteil, Motor): `capture.py run --port COMx --ms 3000 --mask 0x01 --trig-ma 300 --out <name>`. Ergebnis CSV/JSON/PNG, erste Datensätze für den Referenzdetektor (M3).
+
+Gebaut in der Cloud mit NCS v3.4.2 (Sysbuild, 19.12.2026): FLASH 136 528 B, RAM 417 592 B (79,8 %, davon 384 KiB Mitschnittpuffer). Auf der Hardware noch nicht gelaufen.

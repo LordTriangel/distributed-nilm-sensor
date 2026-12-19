@@ -20,4 +20,5 @@ target_sources(app PRIVATE
 	src/bu_power.c
 	src/bu_clkout.c
 	src/bu_selftest.c
+	src/bu_cap.c
 )
