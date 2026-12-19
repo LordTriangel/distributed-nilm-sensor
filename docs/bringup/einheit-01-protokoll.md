@@ -184,6 +184,76 @@ uart:~$ bu ads init
 Konfiguration MODE=0x0110 CLOCK=0xff8e: ok
 ```
 
+### 3.4 Erweiterter Test: DRDY (1 s), Global-Chop (CH3-Diagnose) & 5-s-Dauerlauf (`COM11`)
+
+```text
+uart:~$ bu drdy 1000
+DRDY: 4000 Flanken in 1000 ms, Periode 249989 ns (Soll 250000 ns), Pegel jetzt 0
+
+uart:~$ bu ads init
+Konfiguration MODE=0x0110 CLOCK=0xff8e: ok
+
+uart:~$ bu ads stats 1000
+4000 Rahmen, 0 CRC-Fehler, 4002 DRDY-Flanken (Differenz = verpasste Rahmen)
+Kanal  Mittel[LSB]  Rausch[LSB eff]  Rausch[uV eff]  Min  Max
+CH0        793.8             41.7            5.97  632  932
+CH1       1677.1             39.5            5.64  1526  1813
+CH2        897.6             39.3            5.62  748  1030
+CH3       2251.1             39.5            5.65  2105  2431
+CH4        540.5             38.4            5.49  413  666
+CH5        540.6             38.5            5.51  403  668
+CH6        314.1             36.8            5.26  196  440
+CH7         17.1             38.5            5.51  -102  156
+
+uart:~$ bu ads wreg 6 0x0700
+WREG 0x06 = 0x0700: ok
+
+uart:~$ bu ads rreg 6 1
+reg 0x06 = 0x0700
+
+uart:~$ bu ads stats 1500
+1990 Rahmen, 0 CRC-Fehler, 1990 DRDY-Flanken (Differenz = verpasste Rahmen)
+Kanal  Mittel[LSB]  Rausch[LSB eff]  Rausch[uV eff]  Min  Max
+CH0         20.8             28.5            4.07  -71  105
+CH1        -91.9             27.9            3.99  -186  0
+CH2        -79.3             27.0            3.86  -169  11
+CH3         43.8             27.9            3.99  -54  140
+CH4        267.2             27.3            3.90  175  364
+CH5       -127.8             27.2            3.89  -231  -34
+CH6        148.9             26.6            3.80  46  229
+CH7        -59.0             25.7            3.67  -136  20
+
+uart:~$ bu ads wreg 6 0x0600
+WREG 0x06 = 0x0600: ok
+
+uart:~$ bu ads rreg 6 1
+reg 0x06 = 0x0600
+
+uart:~$ bu ads stats 5000
+19998 Rahmen, 0 CRC-Fehler, 20000 DRDY-Flanken (Differenz = verpasste Rahmen)
+Kanal  Mittel[LSB]  Rausch[LSB eff]  Rausch[uV eff]  Min  Max
+CH0        799.0             42.2            6.04  643  971
+CH1       1674.7             40.6            5.80  1506  1831
+CH2        903.4             40.2            5.75  747  1048
+CH3       2251.9             39.6            5.66  2108  2400
+CH4        540.2             39.0            5.58  379  700
+CH5        541.2             38.9            5.57  382  695
+CH6        311.1             37.4            5.35  152  469
+CH7         12.7             37.9            5.42  -153  161
+
+uart:~$ bu ads reset
+Reset über SYNC/RESET, STATUS = 0x0500 (RESET-Bit gesetzt)
+
+uart:~$ bu ads reset cmd
+RESET-Befehl, Antwort 0xff28 (Soll 0xff28; 0x0011 = Rahmen unvollständig, kein Reset)
+
+uart:~$ bu ads init
+Konfiguration MODE=0x0110 CLOCK=0xff8e: ok
+
+uart:~$ bu power
+VBAT 4121 mV, Strom 11363 uA, Temperatur 24.7 C (Festwiderstand 10k, kein NTC), Ladestatus 0x05
+```
+
 ## 4. Hardware-Befunde beim ersten Einschalten (19.12.2026)
 
 1. **`U7` (`NC7SZ58P6X`) war 180° verdreht bestückt:** Beim ersten Einschalten griff die Strombegrenzung des Netzteils bei `3,0 V / 0,2 A`. `U7` wurde umgedreht und für den Bring-Up zunächst weiterverwendet. **Aktion:** Vor µA-Ruhestrommessungen unbedingt gegen ein neues Bauteil tauschen (Vorschädigung durch Verpolung nicht auszuschließen).
@@ -195,11 +265,11 @@ Konfiguration MODE=0x0110 CLOCK=0xff8e: ok
 
 ## 5. Einordnung und offene Punkte
 
-1. **A9.3 (CH3 Offset `2267 LSB` / `2255,2 LSB`):**
+1. **A9.3 (CH3 Offset `2267 LSB` / `2255,2 LSB`) — geklärt `[belegt, Messung 19.12.2026]`:**
    - Der Grenzwert `±2000 LSB` in `firmware/bringup/src/bu_selftest.c` ist eine Schätzung (`[Schätzung]`).
-   - Umgerechnet bei Gain 1 und interner Referenz `1,2 V` (`1 LSB ≈ 143,05 nV`) entspricht `2255 LSB` einem DC-Offset von rund **`323 µV`**.
-   - Das Effektivrauschen auf CH3 (`39,7 LSB` = `5,67 µV eff.`) und die Spanne (`2115..2390 LSB`) liegen exakt im Band der übrigen Kanäle (`36,9–42,9 LSB`). Es liegt daher kein offener Eingang oder Kontaktfehler nahe, sondern ein normaler DC-Offset (im Betrieb ohnehin über Hochpass/Mittelwertabzug bzw. Kalibrierung entfernt). `[prüfen]`: Schnelle Trennung interner ADC-Offset vs. PCB-Ursache (`I_OS × 2 kΩ` / Flussmittel) über Global-Chop (`bu ads wreg 6 0x0700`, `bu ads stats 1000`, `bu ads wreg 6 0x0600`) sowie Kurzschluss-/SCT-Messung an CH3.
-2. **A11 (Taster SW1/SW2):** Interaktiven Lauf `bu all i` ausführen, sobald die Taster gedrückt werden sollen.
-3. **A12 (OLED `0x3C`):** Falls noch kein OLED an J3 steckt, erwartetes `INFO`; falls ein OLED gesteckt war, `OLED_EN` / U5 (TP4, `3,3 V` nach `bu oled`) und I2C22 prüfen.
-4. **Manuelle Multimeter-Messpunkte & Harvest-Test:** Verbleibende Schienenspannungen laut `docs/bringup/BRINGUP-FIRMWARE-PLAN.md` Abschnitt 8 (`TP1`, `TP2`, `TP6`, `TP7`, `CAP`, `TP8`) und Harvest-Prüfung (`A10 EH_ON`) nach Tausch von `U7` ergänzen.
-5. **Bestückungsstand:** `docs/bringup/einheit-01-bestueckung.md` spiegelt noch den Stand vom 13.12.2026 und sollte auf den aktuellen Stand inkl. der Abweichungen aus Abschnitt 4 aktualisiert werden.
+   - Im Global-Chop-Test (`CFG = 0x0700`, `GC_EN = 1`) fällt der CH3-Offset von **`+2251,1 LSB` (`+322 µV`) auf `+43,8 LSB` (`+6,3 µV`)** ab; auch CH0–CH2 und CH4–CH7 fallen auf `-18,3` bis `+38,2 µV` ab, das Rauschen sinkt auf `3,67–4,07 µV eff.`.
+   - Damit ist eindeutig belegt, dass der Offset **intern im ADS131M08** entsteht und **kein PCB-, Löt- oder Leckstromfehler** an Kanal 3 vorliegt.
+   - Im 5-s-Dauerlauf (`19 998 Rahmen`, `20 000 DRDY`, **0 CRC-Fehler**) bleiben alle 8 Kanäle stabil (`5,35–6,04 µV eff.`), und die 1-s-DRDY-Messung bestätigt X1 auf `249 989 ns` (**−44 ppm**).
+2. **A11 (Taster SW1/SW2) & A12 (OLED `0x3C`):** Noch nicht bestückt; interaktiver Lauf (`bu all i`) und `bu oled` folgen nach Bestückung von SW1/SW2 bzw. Stecken des OLED-Moduls an J3.
+3. **Manuelle Multimeter-Messpunkte & Harvest-Test:** Verbleibende Schienenspannungen laut `docs/bringup/BRINGUP-FIRMWARE-PLAN.md` Abschnitt 8 (`TP1`, `TP2`, `TP6`, `TP7`, `CAP`, `TP8`) und Harvest-Prüfung (`A10 EH_ON`) nach Tausch von `U7` ergänzen.
+4. **Bestückungsstand:** `docs/bringup/einheit-01-bestueckung.md` spiegelt noch den Stand vom 13.12.2026 und sollte auf den aktuellen Stand inkl. der Abweichungen aus Abschnitt 4 aktualisiert werden.
