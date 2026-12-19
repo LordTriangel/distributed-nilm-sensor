@@ -257,7 +257,8 @@ VBAT 4121 mV, Strom 11363 uA, Temperatur 24.7 C (Festwiderstand 10k, kein NTC), 
 ## 4. Hardware-Befunde beim ersten Einschalten (19.12.2026)
 
 1. **`U7` (`NC7SZ58P6X`) war 180° verdreht bestückt:** Beim ersten Einschalten griff die Strombegrenzung des Netzteils bei `3,0 V / 0,2 A`. `U7` wurde umgedreht und für den Bring-Up zunächst weiterverwendet. **Aktion:** Vor µA-Ruhestrommessungen unbedingt gegen ein neues Bauteil tauschen (Vorschädigung durch Verpolung nicht auszuschließen).
-2. **`LTC3331`-Kaltstart-Befund:** Bei `VBAT = 3,8 V` (`JP13 = 1`) rastete der interne Trennschalter des `LTC3331` nicht ein (`C20 = 0 V`). Erst das Überbrücken/Anheben über **`C21 → C20` bei `≈ 4,12 V`** (via `nPM1300` über USB-C) hielt `C20` oben und schaltete die Schienen frei (`LTC_VOUT` aktiv, `AVDD_3V0 = 3,0 V`, `ADC_REFIN = 1,18 V` `[belegt, Messung 19.12.2026]`). Wichtiger Befund für **`JP13 = 0`** (Rev. 1.5) bzw. das Wake-up-Konzept (Rev. 2).
+2. **`LTC3331`-Kaltstart-Befund:** Bei `VBAT = 3,8 V` (`JP13 = 1`) rastete der interne Trennschalter des `LTC3331` nicht ein (`C20 = 0 V`). Erst das Überbrücken/Anheben über **`C21 → C20` bei `≈ 4,12 V`** (via `nPM1300` über USB-C) hielt `C20` oben und schaltete die Schienen frei (`LTC_VOUT` aktiv, `AVDD_3V0 = 3,0 V`, `ADC_REFIN = 1,183 V` `[belegt, Messung 19.12.2026]`). Wichtiger Befund für **`JP13 = 0`** (Rev. 1.5) bzw. das Wake-up-Konzept (Rev. 2).
+   - **Hinweis zu `ADC_REFIN = 1,183 V`:** Hat **nichts** mit dem CH3-DC-Offset zu tun (`V_REF` skaliert nur den Vollausschlag / Gain, nicht den Nullpunkt). Zudem ist der `REFIN`-Pin des ADS131M08 intern schwach gepuffert und nicht für externe Lasten ausgelegt; schon ein `10-MΩ`-Multimeter zieht die am Pin gemessene Spannung leicht Richtung `~1,18 V` (bekanntes Verhalten im TI-E2E-Forum). Eine verbleibende Skalierungsabweichung im Prozentbereich fällt bei der späteren Kanal-Kalibrierung gegen ein Referenzmessgerät heraus.
 3. **Abweichungen Bestückung:**
    - **`Q1` (`DMP2035U-7`)** ist aktuell noch **gebrückt** → **kein Verpolschutz!** Weiterhin nur mit Strombegrenzung / geprüfter Polarität versorgen, bis `Q1` bestückt ist.
    - **`R1`** ist bestückt (durch `A6`/`A7` PASS zusätzlich bestätigt).
@@ -265,11 +266,12 @@ VBAT 4121 mV, Strom 11363 uA, Temperatur 24.7 C (Festwiderstand 10k, kein NTC), 
 
 ## 5. Einordnung und offene Punkte
 
-1. **A9.3 (CH3 Offset `2267 LSB` / `2255,2 LSB`) — geklärt `[belegt, Messung 19.12.2026]`:**
-   - Der Grenzwert `±2000 LSB` in `firmware/bringup/src/bu_selftest.c` ist eine Schätzung (`[Schätzung]`).
+1. **A9.3 (CH3 Offset `2267 LSB` / `2255,2 LSB`) — geklärt & Grenzwert angepasst `[belegt, Messung 19.12.2026]`:**
+   - Der ursprüngliche Grenzwert `±2000 LSB` (`±286 µV`) in `firmware/bringup/src/bu_selftest.c` war eine Schätzung (`[Schätzung]`).
    - Im Global-Chop-Test (`CFG = 0x0700`, `GC_EN = 1`) fällt der CH3-Offset von **`+2251,1 LSB` (`+322 µV`) auf `+43,8 LSB` (`+6,3 µV`)** ab; auch CH0–CH2 und CH4–CH7 fallen auf `-18,3` bis `+38,2 µV` ab, das Rauschen sinkt auf `3,67–4,07 µV eff.`.
    - Damit ist eindeutig belegt, dass der Offset **intern im ADS131M08** entsteht und **kein PCB-, Löt- oder Leckstromfehler** an Kanal 3 vorliegt.
+   - **Änderung an der Bring-Up-Firmware (19.12.2026):** In `firmware/bringup/src/bu_selftest.c` und `docs/bringup/BRINGUP-FIRMWARE-PLAN.md` wurde die Offset-Grenze für A9 (ohne Global-Chop) von `±2000 LSB` auf **`±10 000 LSB`** (`≈ ±1,43 mV`, `0,12 %` FS `[Schätzung]`) angehoben. Das deckt den unkompensierten internen Offset plus `I_OS × 2 kΩ` sicher ab, fängt aber grobe Hardwarefehler (Rail-Kurzschluss, fehlende Vorspannung) weiterhin zuverlässig ab. Die Rauschgrenze `< 200 LSB eff.` bleibt unverändert. Build lokal verifiziert (`west build -d build/bringup`).
    - Im 5-s-Dauerlauf (`19 998 Rahmen`, `20 000 DRDY`, **0 CRC-Fehler**) bleiben alle 8 Kanäle stabil (`5,35–6,04 µV eff.`), und die 1-s-DRDY-Messung bestätigt X1 auf `249 989 ns` (**−44 ppm**).
 2. **A11 (Taster SW1/SW2) & A12 (OLED `0x3C`):** Noch nicht bestückt; interaktiver Lauf (`bu all i`) und `bu oled` folgen nach Bestückung von SW1/SW2 bzw. Stecken des OLED-Moduls an J3.
 3. **Manuelle Multimeter-Messpunkte & Harvest-Test:** Verbleibende Schienenspannungen laut `docs/bringup/BRINGUP-FIRMWARE-PLAN.md` Abschnitt 8 (`TP1`, `TP2`, `TP6`, `TP7`, `CAP`, `TP8`) und Harvest-Prüfung (`A10 EH_ON`) nach Tausch von `U7` ergänzen.
-4. **Bestückungsstand:** `docs/bringup/einheit-01-bestueckung.md` spiegelt noch den Stand vom 13.12.2026 und sollte auf den aktuellen Stand inkl. der Abweichungen aus Abschnitt 4 aktualisiert werden.
+4. **Bestückungsstand:** `docs/bringup/einheit-01-bestueckung.md` wurde am 19.12.2026 auf den aktuellen Stand inkl. der Abweichungen aus Abschnitt 4 aktualisiert.

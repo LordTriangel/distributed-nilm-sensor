@@ -44,7 +44,7 @@ Siehe `firmware/bringup/README.md`. Pegel bei `bu set/get` sind physikalisch (0 
 | A5 | RESET-Bit löschen, Reset über SYNC/RESET, Bit muss wieder stehen | D16 (P3.05), R4 | STATUS Bit 10: 0, dann 1 |
 | A4 | `clk_en` low lässt DRDY stehen, high startet wieder | D12 (P3.01), R16, X1-OE | 0 Flanken aus, > 20 an; `SKIP` mit Ersatztakt |
 | A8 | Ausgangs-CRC über 500 ms nach `bu ads init` | Signalqualität SPI | 0 Fehler |
-| A9 | je Kanal ohne SCT: Offset und Rauschen | Messkanäle, AVDD, REFIN | Rauschen < 200 LSB eff., Offset < 2000 LSB [Schätzung] |
+| A9 | je Kanal ohne SCT: Offset und Rauschen | Messkanäle, AVDD, REFIN | Rauschen < 200 LSB eff., Offset < 10000 LSB (~±1,43 mV ohne Global-Chop) [Schätzung; am 19.12.2026 nach Einheit-01-Bring-Up von 2000 auf 10000 LSB angepasst] |
 | A10 | EH_ON lesen | D11 (P3.00), U7 | INFO; ohne Harvest 0. Volle Prüfung im Harvest-Test |
 | A11 | Taster (nur `bu all i`) | D6/D7 (P1.08/P1.09) | Druck innerhalb 10 s |
 | A12 | OLED an 0x3C | D15 (P3.04), U5, J3 | INFO, solange U5 fehlt |

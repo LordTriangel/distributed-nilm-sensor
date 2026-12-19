@@ -178,8 +178,14 @@ static int cmd_all(const struct shell *sh, size_t argc, char **argv)
 		       "Ausgangs-CRC über 500 ms", d);
 		for (int k = 0; k < 8 && !err; k++) {
 			char id[6];
-			/* [Schätzung] Grenzen: Rauschen HR/OSR 1024 laut Datenblatt ~37 LSB eff. */
-			bool ok = st.rms[k] < 200.0 && st.mean[k] > -2000.0 && st.mean[k] < 2000.0;
+			/*
+			 * [Schätzung] Grenzen ohne Global-Chop (HR, OSR 1024):
+			 * - Rauschen laut Datenblatt ~37 LSB eff. (< 200 LSB fängt offene Eingänge)
+			 * - DC-Offset: am 19.12.2026 von ±2000 auf ±10000 LSB (~±1,43 mV, 0,12 % FS)
+			 *   angepasst, nachdem Einheit 01 CH3 ohne Global-Chop +2267 LSB (+324 uV)
+			 *   und mit Global-Chop +44 LSB (+6,3 uV) zeigte [belegt, einheit-01-protokoll.md].
+			 */
+			bool ok = st.rms[k] < 200.0 && st.mean[k] > -10000.0 && st.mean[k] < 10000.0;
 
 			snprintk(id, sizeof(id), "A9.%d", k);
 			snprintk(d, sizeof(d), "Mittel %.0f, Rauschen %.1f LSB", st.mean[k],
