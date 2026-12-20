@@ -1,0 +1,7 @@
+{
+ "name": "rms_err_type",
+ "message": "rms",
+ "description": "Kopf meldet type 1 (Events) auf der Ressource r",
+ "len": 504,
+ "error": "type"
+}

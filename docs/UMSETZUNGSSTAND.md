@@ -9,10 +9,10 @@ Legende: ✅ erledigt · 🔶 begonnen / teilweise · ⬜ offen
 | MS | Ziel | Status |
 |---|---|---|
 | **M0 Grundgerüst** | 22.11.2026 | 🔶 Firmware-Seite fertig, Pi/OTBR offen |
-| M1 ADC am Steckbrett | 06.12.2026 | ⬜ |
-| M2 Hardware-Kette und Zeit | 20.12.2026 | ⬜ |
+| M1 ADC an Einheit 01 (Plan v1.4) | KW 1/2027 | 🔶 Bring-Up 19.12. belegt, `adc`/`acq` Stufe A geschrieben (ungetestet) |
+| M2 Hardware-Kette und Zeit | siehe Plan v1.4, 11 | 🔶 Minimalprogramm `firmware/acqtest/` (T-ACQ-0) geschrieben, ungetestet |
 | M3 Erkennung und Speicher | 10.01.2027 | ⬜ |
-| M4 Gesamtkette | 24.01.2027 | ⬜ |
+| M4 Gesamtkette | siehe Plan v1.4, 11 | 🔶 Protokoll v1 mit Testvektoren, Pi-Paket `nilm` (pytest grün), auf dem Pi nicht erprobt |
 | M5 Betrieb und Energie | 07.02.2027 | ⬜ |
 | M6 Nachweise und Feldtest | 07.03.2027 | ⬜ |
 | M7 Auswertung | 31.03.2027 | ⬜ |
@@ -37,6 +37,20 @@ Abnahme laut Plan: Einheit erscheint in `ot-ctl child table`, Echo über 1 h ohn
 | Ping und CoAP-Echo, 1 h ohne Abriss | 🔶 | 16.11. | etwa 40 min Dauerverkehr mit eigener UDP-Quittung statt CoAP (Testfirmware `firmware/meshtest`), 1-h-Lauf steht aus |
 
 **Mesh-Test 16.11.2026:** Zeitstempelfehler zwischen zwei Knoten 0,7 ms im Mittel (SED, ein Hop), größter Wert über 992 Flanken 19,8 ms (Poll 100 ms). Bericht: Arbeitsordner `analyse/mesh-test-2026-11-16/MESH-TEST-UND-ARCHITEKTURBEWERTUNG.md`.
+
+## M1/M2/M4: Code für das finale System (Stand 20.12.2026, Zweig `claude/project-thread-el5ltw`)
+
+Termine und Arbeitspakete nach Softwareplan v1.4, Abschnitt 11.1 (Arbeitsordner). Alles in der Cloud gebaut und mit Modultests geprüft, **nichts davon lief bisher auf der Hardware oder auf dem Pi**.
+
+| Schritt | Status | Datum | Beleg / Notiz |
+|---|---|---|---|
+| Bring-Up Einheit 01 (digitale Kette, 8 Kanäle, 0 CRC-Fehler) | ✅ | 19.12. | `docs/bringup/einheit-01-protokoll.md`, PR #4–#6 |
+| AP1 `adc`-Modul, gemeinsamer Grundcode `firmware/lib/ads131m08/` | 🔶 | 20.12. | Commits `6f99dd3`, `bd9967f`; ztest native_sim/native/64: adc hr 31/31, adc vlp (2,000 MHz) 30/30, ads_ll 7/7 |
+| AP2 `acq` Stufe A, `pwr`-Gerüst (ANALOG_AUS), Labor-Shell `cap`/`adc`/`acq` | 🔶 | 20.12. | Commit `bd9967f`; Feld-Build 77 160 B FLASH / 21 400 B RAM, Labor-Build 132 684 B / 428 920 B (82 %); Hardwaretest T-ADC-1 steht aus |
+| AP4 Minimalprogramm T-ACQ-0 `firmware/acqtest/` | 🔶 | 20.12. | Commit `efd3d47`; 105 984 B / 441 968 B; ztest anchor_stats 7/7; Prüfablauf in `firmware/acqtest/README.md` |
+| AP5 Protokoll v1 `proto/FORMAT.md`, 48 Testvektoren, C- und Python-Codec | ✅ | 20.12. | Commit `64b6852`; ztest proto 2/2, Host-Test 48/48 (ASan/UBSan), pytest |
+| AP6 Pi-Paket `nilm` (Schema, ingest, timed, Uhrmodell, CLI, systemd), `tools/unit_sim.py` | 🔶 | 20.12. | Commit `64b6852`; `cd pi && pytest` 82 passed (inkl. Ende-zu-Ende mit Simulator); auf dem Pi nicht installiert, `nilm-proc` 6.5 und Export offen |
+| `capture.py --prefix bu cap\|cap\|acq` | ✅ | 20.12. | Commit `4ee003b`; pytest tools/capture/tests 11/11 |
 
 ## Erkenntnisse und Abweichungen vom Plan
 

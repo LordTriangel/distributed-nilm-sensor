@@ -1,0 +1,43 @@
+{
+ "name": "config_unknown_keys",
+ "message": "config",
+ "description": "unbekannte Schlüssel (9 oben, 15 in op) werden übersprungen",
+ "len": 31,
+ "roundtrip": false,
+ "fields": {
+  "cfg_ver": 4,
+  "channels": [
+   {
+    "ch": 2,
+    "enabled": null,
+    "pga": null,
+    "cal_gain": 1.024999976158142,
+    "cal_offset": null,
+    "thr_abs_ma": 50,
+    "thr_rel_permille": null,
+    "raw_enabled": null
+   }
+  ],
+  "det": {
+   "w_half": null,
+   "gap_half": null,
+   "rest_ma": null,
+   "rest_permille": null,
+   "max_trans_ms": null
+  },
+  "raw": {
+   "pre_samples": null,
+   "post_samples": null,
+   "max_per_hour": null
+  },
+  "op": {
+   "rms_interval_ms": null,
+   "sync_interval_s": 120,
+   "poll_idle_ms": null,
+   "poll_active_ms": null,
+   "bundle_ms": null,
+   "status_interval_s": null,
+   "max_payload": null
+  }
+ }
+}

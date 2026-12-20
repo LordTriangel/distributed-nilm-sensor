@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# Dieselben ADC-Symbole wie die Sensor-Firmware, damit adc_raster.h gleich rechnet.
+rsource "../../src/adc/Kconfig"
+source "Kconfig.zephyr"

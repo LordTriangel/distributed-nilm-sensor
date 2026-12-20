@@ -1,0 +1,7 @@
+{
+ "name": "events_err_count_zero",
+ "message": "events",
+ "description": "count = 0",
+ "len": 16,
+ "error": "range"
+}

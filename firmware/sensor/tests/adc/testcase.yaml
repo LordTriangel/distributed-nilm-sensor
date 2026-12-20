@@ -1,0 +1,14 @@
+# Zwei Takte: 8,192 MHz/HR (4 kSPS, auf Einheit 01 bestückt) und
+# 2,000 MHz/VLP/OSR 256 (3906,25 SPS, Plan 4.3 "Datenrate ungleich 4 kSPS").
+common:
+  platform_allow:
+    - native_sim
+    - native_sim/native/64
+  integration_platforms:
+    - native_sim
+  tags: sensor adc
+tests:
+  sensor.adc.hr_8192k: {}
+  sensor.adc.vlp_2000k:
+    extra_configs:
+      - CONFIG_NILM_ADC_CLK_HZ=2000000

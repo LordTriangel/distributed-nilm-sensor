@@ -1,0 +1,7 @@
+{
+ "name": "sync_req_err_type",
+ "message": "sync_req",
+ "description": "type 2 an den Anfrage-Dekoder",
+ "len": 32,
+ "error": "type"
+}

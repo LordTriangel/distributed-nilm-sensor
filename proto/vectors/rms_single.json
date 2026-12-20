@@ -1,0 +1,19 @@
+{
+ "name": "rms_single",
+ "message": "rms",
+ "description": "ein Zeitpunkt, ein Kanal (Kanal 7)",
+ "len": 26,
+ "roundtrip": true,
+ "fields": {
+  "unit_id": 1,
+  "boot_id": 2386186695,
+  "seq": 42,
+  "t_last_us": 7200000000,
+  "interval_ms": 1000,
+  "n": 1,
+  "ch_mask": 128,
+  "values": [
+   65535
+  ]
+ }
+}

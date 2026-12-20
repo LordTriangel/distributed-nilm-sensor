@@ -1,0 +1,16 @@
+{
+ "name": "sync_req_extreme",
+ "message": "sync_req",
+ "description": "Grenzwerte",
+ "len": 32,
+ "roundtrip": true,
+ "fields": {
+  "type": 1,
+  "unit_id": 65535,
+  "boot_id": 4294967295,
+  "seq": 4294967294,
+  "prev_seq": 4294967293,
+  "t1_us": 18446744073709551615,
+  "prev_t4_us": 18446744073709551614
+ }
+}

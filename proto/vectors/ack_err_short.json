@@ -1,0 +1,7 @@
+{
+ "name": "ack_err_short",
+ "message": "ack",
+ "description": "6 Byte",
+ "len": 6,
+ "error": "short"
+}

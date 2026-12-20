@@ -1,0 +1,7 @@
+{
+ "name": "raw_err_truncated",
+ "message": "raw",
+ "description": "letzter Abtastwert unvollständig",
+ "len": 60,
+ "error": "short"
+}

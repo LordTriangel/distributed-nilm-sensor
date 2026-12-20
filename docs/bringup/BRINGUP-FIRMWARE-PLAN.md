@@ -20,7 +20,7 @@ firmware/bringup/
 │   ├── main.c            Start, "bu info"
 │   ├── bu_pins.c         Signaltabelle aus dem DT, bu pins/set/get/blink
 │   ├── bu_drdy.c         DRDY-Interrupt, Flanken zählen, Periode gegen GRTC
-│   ├── ads131m08_ll.c/.h Rahmen, RREG/WREG, CRC-CCITT
+│   │   (ads131m08_ll.c/.h: seit AP1 in firmware/lib/ads131m08/, geteilt mit sensor/acqtest)
 │   ├── bu_ads.c          SPI, Reset, Startsequenz, bu ads …
 │   ├── bu_power.c        nPM1300 über den Sensor-Treiber, bu power
 │   ├── bu_clkout.c       Ersatztakt, bu clkout

@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: MIT
+#
+# ADS131M08: Takt, Leistungsmodus und Skalierung. Wird von firmware/sensor,
+# firmware/acqtest und den Modultests unter firmware/sensor/tests eingebunden,
+# damit die Raster (adc_raster.h) überall aus denselben Symbolen folgen.
+
+menu "ADS131M08 (Modul adc)"
+
+config NILM_ADC_CLK_HZ
+	int "Frequenz des ADC-Taktoszillators X1 in Hz"
+	default $(dt_nodelabel_int_prop,ads131m08,clock-frequency) if $(dt_nodelabel_exists,ads131m08)
+	default 8192000
+	help
+	  Default aus clock-frequency des Devicetree-Knotens ads131m08 (Board-
+	  Definition bzw. Overlay); ohne Knoten (native_sim-Tests) 8192000.
+	  Muss zur Bestückung passen (E1, Plan 4.3): 8192000 = HR/OSR 1024,
+	  4096000 = LP/OSR 512, 2048000 = VLP/OSR 256 (jeweils 4 kSPS),
+	  2000000 = VLP/OSR 256 (3906,25 SPS). Alle Raster der Firmware werden
+	  daraus abgeleitet (adc_raster.h).
+
+choice NILM_ADC_PWR
+	prompt "Leistungsmodus (CLOCK.PWR)"
+	default NILM_ADC_PWR_HR if NILM_ADC_CLK_HZ > 4150000
+	default NILM_ADC_PWR_LP if NILM_ADC_CLK_HZ > 2080000
+	default NILM_ADC_PWR_VLP
+	help
+	  Zulässiger CLKIN-Bereich: HR 0,3-8,4 MHz, LP 0,3-4,15 MHz, VLP
+	  0,3-2,08 MHz (SBAS950B 6.3 laut docs/bringup/BRINGUP-FIRMWARE-PLAN.md
+	  Abschnitt 5). adc_raster.h prüft das beim Bauen.
+
+config NILM_ADC_PWR_HR
+	bool "High Resolution"
+
+config NILM_ADC_PWR_LP
+	bool "Low Power"
+
+config NILM_ADC_PWR_VLP
+	bool "Very Low Power"
+
+endchoice
+
+config NILM_ADC_OSR
+	int "Überabtastung (CLOCK.OSR)"
+	default 1024 if NILM_ADC_PWR_HR
+	default 512 if NILM_ADC_PWR_LP
+	default 256
+	help
+	  Zweierpotenz von 128 bis 16384. Datenrate f_DATA = f_CLKIN / (2 * OSR).
+
+config NILM_ADC_SPI_HZ
+	int "SCLK des ADS131M08 in Hz (Stufe A, Zephyr-SPI)"
+	default 2000000
+	help
+	  2 MHz ist auf Einheit 01 erprobt (0 CRC-Fehler, Bring-Up-Protokoll
+	  3.2). Ein Rahmen (30 Byte) dauert dann 120 us. 8 MHz ist ungeprüft
+	  (T-ADC-1).
+
+config NILM_ADC_REG_CRC
+	bool "Register-CRC (MODE.REG_CRC_EN) einschalten"
+	default y
+	help
+	  Plan 4.3 Schritt 4. Auf Einheit 01 erprobt ist nur MODE 0x0110
+	  (ohne REG_CRC_EN). Zählt `acq stats` dauernd REG_MAP-Rahmen, zum
+	  Vergleich mit n bauen (T-ADC-1).
+
+config NILM_CT_RATIO
+	int "Übersetzung des Stromwandlers (n : 1)"
+	default 2000
+	help
+	  SCT-013-000, 100 A : 50 mA = 2000 : 1 (PROJEKTSTAND 3.2).
+
+config NILM_BURDEN_MOHM
+	int "Bürde je Kanal in mOhm"
+	default 32000
+	help
+	  2 x 16 Ohm, Mitte an GND (PROJEKTSTAND 3.2).
+
+config NILM_ADC_OFFSET_MS
+	int "Dauer der Offset-Kurzmessung beim Start in ms (0 = aus)"
+	default 500
+	help
+	  Plan 4.3 Schritt 8: Eingänge über CHn_CFG.MUX kurzschließen und je
+	  Kanal mitteln. Die MUX-Kodierung ist noch ungeprüft (N3, T-ADC-1).
+
+endmenu

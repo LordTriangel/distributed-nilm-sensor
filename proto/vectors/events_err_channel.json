@@ -1,0 +1,7 @@
+{
+ "name": "events_err_channel",
+ "message": "events",
+ "description": "Kanal 8 im zweiten Datensatz",
+ "len": 80,
+ "error": "range"
+}

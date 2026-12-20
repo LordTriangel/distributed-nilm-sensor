@@ -1,0 +1,31 @@
+{
+ "name": "raw_small",
+ "message": "raw",
+ "description": "kleines Fenster, ein Stück mit 10 Abtastwerten",
+ "len": 62,
+ "roundtrip": true,
+ "fields": {
+  "unit_id": 1,
+  "boot_id": 2386186695,
+  "raw_id": 501,
+  "ch": 3,
+  "fmt": 0,
+  "n_samples": 10,
+  "t_first_us": 3599960000,
+  "lsb_na": 9050.080078125,
+  "offset": 0,
+  "count": 10,
+  "samples": [
+   -8388608,
+   8388607,
+   -1,
+   0,
+   -19996,
+   50005,
+   -79994,
+   -9993,
+   60008,
+   -69991
+  ]
+ }
+}

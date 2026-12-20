@@ -1,0 +1,7 @@
+{
+ "name": "raw_err_too_long",
+ "message": "raw",
+ "description": "161 Abtastwerte = 515 Byte",
+ "len": 515,
+ "error": "too_long"
+}

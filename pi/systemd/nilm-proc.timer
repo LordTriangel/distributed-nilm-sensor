@@ -1,0 +1,10 @@
+[Unit]
+Description=NILM: Aufbereitung alle 60 s
+
+[Timer]
+OnBootSec=60
+OnUnitInactiveSec=60
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target

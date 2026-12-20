@@ -1,0 +1,7 @@
+{
+ "name": "raw_err_overrun",
+ "message": "raw",
+ "description": "offset + count > n_samples",
+ "len": 332,
+ "error": "range"
+}

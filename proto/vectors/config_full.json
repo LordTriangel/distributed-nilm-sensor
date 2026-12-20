@@ -1,0 +1,113 @@
+{
+ "name": "config_full",
+ "message": "config",
+ "description": "vollständige Konfiguration",
+ "len": 251,
+ "roundtrip": true,
+ "fields": {
+  "cfg_ver": 5,
+  "channels": [
+   {
+    "ch": 0,
+    "enabled": 1,
+    "pga": 1,
+    "cal_gain": 1.0121999979019165,
+    "cal_offset": 12,
+    "thr_abs_ma": 30,
+    "thr_rel_permille": 30,
+    "raw_enabled": 1
+   },
+   {
+    "ch": 1,
+    "enabled": 1,
+    "pga": 1,
+    "cal_gain": 1.01419997215271,
+    "cal_offset": -340,
+    "thr_abs_ma": 30,
+    "thr_rel_permille": 30,
+    "raw_enabled": 1
+   },
+   {
+    "ch": 2,
+    "enabled": 1,
+    "pga": 1,
+    "cal_gain": 1.0161999464035034,
+    "cal_offset": 2267,
+    "thr_abs_ma": 30,
+    "thr_rel_permille": 30,
+    "raw_enabled": 1
+   },
+   {
+    "ch": 3,
+    "enabled": 1,
+    "pga": 1,
+    "cal_gain": 1.0182000398635864,
+    "cal_offset": -5,
+    "thr_abs_ma": 30,
+    "thr_rel_permille": 30,
+    "raw_enabled": 1
+   },
+   {
+    "ch": 4,
+    "enabled": 1,
+    "pga": 1,
+    "cal_gain": 1.0202000141143799,
+    "cal_offset": 0,
+    "thr_abs_ma": 30,
+    "thr_rel_permille": 30,
+    "raw_enabled": 1
+   },
+   {
+    "ch": 5,
+    "enabled": 1,
+    "pga": 1,
+    "cal_gain": 1.0221999883651733,
+    "cal_offset": 87,
+    "thr_abs_ma": 30,
+    "thr_rel_permille": 30,
+    "raw_enabled": 1
+   },
+   {
+    "ch": 6,
+    "enabled": 1,
+    "pga": 1,
+    "cal_gain": 1.0241999626159668,
+    "cal_offset": -1201,
+    "thr_abs_ma": 30,
+    "thr_rel_permille": 30,
+    "raw_enabled": 1
+   },
+   {
+    "ch": 7,
+    "enabled": 1,
+    "pga": 1,
+    "cal_gain": 1.0262000560760498,
+    "cal_offset": 4,
+    "thr_abs_ma": 30,
+    "thr_rel_permille": 30,
+    "raw_enabled": 1
+   }
+  ],
+  "det": {
+   "w_half": 3,
+   "gap_half": 2,
+   "rest_ma": 10,
+   "rest_permille": 10,
+   "max_trans_ms": 5000
+  },
+  "raw": {
+   "pre_samples": 160,
+   "post_samples": 800,
+   "max_per_hour": 60
+  },
+  "op": {
+   "rms_interval_ms": 1000,
+   "sync_interval_s": 600,
+   "poll_idle_ms": 10000,
+   "poll_active_ms": 100,
+   "bundle_ms": 5000,
+   "status_interval_s": 600,
+   "max_payload": 512
+  }
+ }
+}

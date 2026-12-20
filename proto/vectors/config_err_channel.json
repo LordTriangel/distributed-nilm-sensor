@@ -1,0 +1,7 @@
+{
+ "name": "config_err_channel",
+ "message": "config",
+ "description": "Kanalnummer 8",
+ "len": 10,
+ "error": "range"
+}
