@@ -99,3 +99,23 @@ def test_save_writes_csv_and_json(tmp_path):
     assert (tmp_path / "x.csv").read_text().splitlines()[0] == "t_s;CH2_A"
     assert "CH2" in summary["kanaele"]
     assert (tmp_path / "x.json").exists()
+
+
+class FakeSerial:
+    def __init__(self, lines):
+        self.lines = [x.encode() for x in lines]
+
+    def readline(self):
+        return self.lines.pop(0) if self.lines else b""
+
+
+def test_firmware_error_aborts_immediately():
+    ser = FakeSerial(["uart:~$ bu cap run 3000 0x1 300 200 2\r\n",
+                      "\x1b[1;31mkeine Auslösung in 2 s\x1b[m\r\n"])
+    with pytest.raises(capture.CaptureError, match="Firmware meldet: keine Auslösung"):
+        capture._read_until(ser, "CAP DONE", 5)
+
+
+def test_marker_found():
+    ser = FakeSerial(["warte auf |I| > 300 mA (33557 LSB) auf Maske 0x01, höchstens 60 s\r\n", "CAP DONE frames=1 trig=0\r\n"])
+    assert "CAP DONE" in capture._read_until(ser, "CAP DONE", 5)
