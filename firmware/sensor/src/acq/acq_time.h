@@ -1,0 +1,61 @@
+/*
+ * Zeit der Abtastwerte aus den Blockankern (Softwareplan 4.4). Reine
+ * Rechenfunktionen ohne Zephyr, damit sie auf native_sim und am PC testbar
+ * sind; Blocklänge und Sollabstand kommen als Argument (aus adc_raster.h),
+ * damit jeder Takt aus dem Raster passt, nicht nur 4 kSPS.
+ *
+ *   t(k) = A_(j-1) + (k + 1) / N_BLOCK * (A_j - A_(j-1)) - t_Filter
+ *
+ * A_j ist der Anker des Blocks j (DRDY zum letzten Rahmen, acq_block.anchor_us),
+ * k = 0 .. N_BLOCK-1 der Rahmen im Block. Der letzte Rahmen (k = N_BLOCK-1)
+ * fällt damit genau auf A_j.
+ *
+ * Übernommen aus dem Zweig gemini/sensor-m1-m2-adc-acq (acq_time.c),
+ * angepasst: N_BLOCK, Sollabstand und Toleranz als Parameter.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+#ifndef NILM_ACQ_TIME_H
+#define NILM_ACQ_TIME_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Ankerabstand Soll ± 0,5 %, sonst Lücke (Plan 4.4, T-ACQ-1) */
+#define ACQ_ANCHOR_TOL_PPM 5000u
+
+/*
+ * Anteile der Filterlaufzeit außer Sinc3 [Schätzung, Plan 4.4; in M2 mit
+ * T-TIME-1 messen]: interne Verarbeitung ≈ 11 us, RC-Filter 6,8 nF ≈ 27 us.
+ * Die Sinc3-Laufzeit (1,5 Datenperioden) hängt vom Takt ab und kommt aus
+ * ADC_SINC3_DELAY_NS (acq.h: ACQ_FILTER_DELAY_US).
+ */
+#define ACQ_T_PROC_US 11u
+#define ACQ_T_RC_US   27u
+
+/*
+ * true, wenn cur - prev im Bereich nominal_us ± tol_ppm liegt. Ein Anker,
+ * der nicht nach dem vorigen liegt, ist immer ungültig.
+ */
+bool acq_anchor_delta_ok(uint64_t prev_anchor_us, uint64_t cur_anchor_us,
+			 uint32_t nominal_us, uint32_t tol_ppm);
+
+/*
+ * Zeit des Rahmens k (0 .. n_block-1) im Block [prev, cur] in us
+ * (GRTC-Zeitbasis), Filterlaufzeit abgezogen, auf ganze us gerundet.
+ * Unterlauf (sehr früh nach Start) klemmt auf 0. cur < prev, n_block = 0
+ * oder k >= n_block: 0.
+ */
+uint64_t acq_sample_time_us(uint64_t prev_anchor_us, uint64_t cur_anchor_us,
+			    uint32_t k, uint32_t n_block, uint32_t filter_delay_us);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* NILM_ACQ_TIME_H */

@@ -15,7 +15,9 @@
 #include <stdint.h>
 #include <zephyr/kernel.h>
 
+#include "acq_time.h"
 #include "adc.h"
+#include "adc_raster.h"
 
 /* Erster Block nach Start oder Neuaufsetzen: liefert nur A_0, für det verwerfen */
 #define ACQ_BLK_F_FIRST      (1u << 0)
@@ -23,6 +25,14 @@
 #define ACQ_BLK_F_ANCHOR_ISR (1u << 1)
 /* Verbraucher war zu langsam, mindestens ein Block davor wurde verworfen */
 #define ACQ_BLK_F_OVERRUN    (1u << 2)
+
+/*
+ * Abgezogene Filterlaufzeit in us: Sinc3 (1,5 Datenperioden, aus dem Takt)
+ * + interne Verarbeitung + RC-Filter [Schätzung, Plan 4.4; T-TIME-1].
+ * 413 us bei 4 kSPS, 422 us bei 3906,25 SPS.
+ */
+#define ACQ_FILTER_DELAY_US \
+	((uint32_t)ADC_DIV_ROUND(ADC_SINC3_DELAY_NS, 1000u) + ACQ_T_PROC_US + ACQ_T_RC_US)
 
 struct acq_block {
 	uint32_t block_no;     /* fortlaufend seit acq_start() */
@@ -100,6 +110,21 @@ uint32_t acq_block_check(const struct acq_block *blk, uint32_t *n_crc);
 int acq_recover(void);
 
 void acq_stats_get(struct acq_stats *st);
+
+/* Ankerabstand zweier aufeinanderfolgender Blöcke: ADC_BLOCK_US ± 0,5 % (Plan 4.4) */
+static inline bool acq_block_delta_ok(uint64_t prev_anchor_us, const struct acq_block *blk)
+{
+	return blk->anchor_ok &&
+	       acq_anchor_delta_ok(prev_anchor_us, blk->anchor_us, ADC_BLOCK_US, ACQ_ANCHOR_TOL_PPM);
+}
+
+/* Zeit des Rahmens k im Block, Filterlaufzeit abgezogen (Plan 4.4, 7.2) */
+static inline uint64_t acq_frame_time_us(uint64_t prev_anchor_us, const struct acq_block *blk,
+					 uint32_t k)
+{
+	return acq_sample_time_us(prev_anchor_us, blk->anchor_us, k, ADC_N_BLOCK,
+				  ACQ_FILTER_DELAY_US);
+}
 
 /* Ergebnis der Offset-Kurzmessung beim letzten Start (frames = 0: keine) */
 const struct adc_offset *acq_start_offset(void);

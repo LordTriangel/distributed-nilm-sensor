@@ -112,6 +112,16 @@ void adc_null_frame(const struct adc_dev *dev, uint8_t tx[ADS_FRAME_BYTES]);
 /* Kurzer SYNC-Puls und ADC_SETTLE_FRAMES Rahmen verwerfen (nach Pause oder Umschaltung) */
 int adc_resync(struct adc_dev *dev);
 
+/*
+ * ADC in Standby (Zustand LAGER, Plan 4.9) bzw. zurück. Prüft die Quittung
+ * im nächsten Rahmen (= Befehlswort [prüfen, SBAS950B Tabelle der Befehle]).
+ * Vorher die Erfassung stoppen; nach adc_wakeup() mit adc_resync() oder
+ * acq_start() neu aufsetzen. X1 schaltet der Aufrufer (adc_clock_off()).
+ * 0, -EIO (falsche Quittung), -EBADMSG (CRC), Busfehler.
+ */
+int adc_standby(struct adc_dev *dev);
+int adc_wakeup(struct adc_dev *dev);
+
 /* Global-Chop (CFG.GC_EN) ein/aus, nur zur Diagnose (Plan 4.3). Mit Resync. */
 int adc_gc_set(struct adc_dev *dev, bool on);
 

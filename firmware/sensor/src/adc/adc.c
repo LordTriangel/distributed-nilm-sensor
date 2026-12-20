@@ -93,6 +93,30 @@ int adc_wreg(struct adc_dev *dev, uint8_t addr, uint16_t val)
 	return err;
 }
 
+/* Befehl ohne Daten, Quittung = Befehlswort (STANDBY, WAKEUP) */
+static int cmd_acked(struct adc_dev *dev, uint16_t cmd)
+{
+	uint16_t ack;
+	int err = frame(dev, cmd, NULL, 0, NULL);
+
+	err = err ? err : response(dev, &ack);
+	if (!err && ack != cmd) {
+		err = -EIO;
+	}
+	return err;
+}
+
+/* Übernommen aus gemini/sensor-m1-m2-adc-acq, dort ohne Prüfung der Quittung */
+int adc_standby(struct adc_dev *dev)
+{
+	return cmd_acked(dev, ADS_CMD_STANDBY);
+}
+
+int adc_wakeup(struct adc_dev *dev)
+{
+	return cmd_acked(dev, ADS_CMD_WAKEUP);
+}
+
 /* Antwort auf NULL ist das STATUS-Register (SBAS950B 8.6) */
 static int status_read(struct adc_dev *dev, uint16_t *st)
 {
