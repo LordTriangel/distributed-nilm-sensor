@@ -1,0 +1,16 @@
+{
+ "name": "sync_req_first",
+ "message": "sync_req",
+ "description": "erste Anfrage einer Serie, prev_seq = keiner",
+ "len": 32,
+ "roundtrip": true,
+ "fields": {
+  "type": 1,
+  "unit_id": 1,
+  "boot_id": 2386186695,
+  "seq": 0,
+  "prev_seq": 4294967295,
+  "t1_us": 61000123,
+  "prev_t4_us": 0
+ }
+}

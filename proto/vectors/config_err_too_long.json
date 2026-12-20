@@ -1,0 +1,7 @@
+{
+ "name": "config_err_too_long",
+ "message": "config",
+ "description": "über 512 Byte",
+ "len": 606,
+ "error": "too_long"
+}

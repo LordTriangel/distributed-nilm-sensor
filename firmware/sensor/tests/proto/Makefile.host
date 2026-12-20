@@ -1,0 +1,23 @@
+# Codec-Test auf dem PC ohne Zephyr (gcc oder clang):
+#   make -f Makefile.host
+# Erzeugt den Vektor-Header in build-host/ und startet den Testlauf.
+SENSOR := ../..
+VEC := $(SENSOR)/../../proto/vectors
+OUT := build_host
+CFLAGS ?= -std=c11 -O1 -g -Wall -Wextra -Wpedantic -Wconversion -Werror -fsanitize=address,undefined
+SRC := src/host_main.c src/vector_check.c $(SENSOR)/src/net/nilm_proto.c $(SENSOR)/src/net/nilm_proto_cfg.c
+
+run: $(OUT)/proto_test
+	./$(OUT)/proto_test
+
+$(OUT)/vectors_gen.h: gen_vectors_h.py $(wildcard $(VEC)/*.json) $(wildcard $(VEC)/*.hex)
+	mkdir -p $(OUT)
+	python3 gen_vectors_h.py $(VEC) $@
+
+$(OUT)/proto_test: $(SRC) src/vector_check.h $(SENSOR)/include/proto/nilm_proto.h $(OUT)/vectors_gen.h
+	$(CC) $(CFLAGS) -I$(SENSOR)/include -Isrc -I$(OUT) $(SRC) -o $@
+
+clean:
+	rm -rf $(OUT)
+
+.PHONY: run clean

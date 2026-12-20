@@ -1,0 +1,7 @@
+{
+ "name": "status_err_hello_short",
+ "message": "status",
+ "description": "kind 1 ohne Kanalblöcke",
+ "len": 66,
+ "error": "short"
+}

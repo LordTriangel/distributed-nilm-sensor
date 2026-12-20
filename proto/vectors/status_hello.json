@@ -1,0 +1,89 @@
+{
+ "name": "status_hello",
+ "message": "status",
+ "description": "Hello (kind 1) mit 8 Kanalblöcken, 146 Byte",
+ "len": 146,
+ "roundtrip": true,
+ "fields": {
+  "unit_id": 1,
+  "boot_id": 2386186695,
+  "seq": 17,
+  "kind": 1,
+  "state": 2,
+  "reset_reason": 1,
+  "soc_pct": 87,
+  "uptime_s": 3600,
+  "t_now_us": 3600123456,
+  "vbat_mv": 3912,
+  "cfg_ver": 3,
+  "fw_ver": 66048,
+  "eh_on_pct": 12,
+  "rssi_dbm": -71,
+  "parent_rloc16": 23552,
+  "cnt_crc": 0,
+  "cnt_lost_blocks": 1,
+  "cnt_chain_restart": 0,
+  "cnt_overflow": 0,
+  "cnt_tx_fail": 4,
+  "cnt_mac_retry": 37,
+  "cnt_cca_fail": 2,
+  "fill_ev_pct": 1,
+  "fill_rms_pct": 3,
+  "fill_raw_pct": 9,
+  "temp_c": 23,
+  "filter_delay_us": 409,
+  "adc_mode": 2,
+  "pwr_flags": 1,
+  "fdata_mhz": 4000000,
+  "channels": [
+   {
+    "pga": 1,
+    "cal_gain": 1.0121999979019165,
+    "enabled": 1,
+    "cal_offset": 12
+   },
+   {
+    "pga": 1,
+    "cal_gain": 1.013200044631958,
+    "enabled": 1,
+    "cal_offset": -340
+   },
+   {
+    "pga": 1,
+    "cal_gain": 1.01419997215271,
+    "enabled": 1,
+    "cal_offset": 2267
+   },
+   {
+    "pga": 1,
+    "cal_gain": 1.0152000188827515,
+    "enabled": 1,
+    "cal_offset": -5
+   },
+   {
+    "pga": 1,
+    "cal_gain": 1.0161999464035034,
+    "enabled": 1,
+    "cal_offset": 0
+   },
+   {
+    "pga": 1,
+    "cal_gain": 1.017199993133545,
+    "enabled": 1,
+    "cal_offset": 87
+   },
+   {
+    "pga": 1,
+    "cal_gain": 1.0182000398635864,
+    "enabled": 1,
+    "cal_offset": -1201
+   },
+   {
+    "pga": 1,
+    "cal_gain": 1.0191999673843384,
+    "enabled": 0,
+    "cal_offset": 4
+   }
+  ]
+ }
+}

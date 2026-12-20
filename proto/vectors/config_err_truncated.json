@@ -1,0 +1,7 @@
+{
+ "name": "config_err_truncated",
+ "message": "config",
+ "description": "abgeschnitten",
+ "len": 248,
+ "error": "short"
+}

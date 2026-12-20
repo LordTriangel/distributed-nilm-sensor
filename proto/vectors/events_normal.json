@@ -1,0 +1,41 @@
+{
+ "name": "events_normal",
+ "message": "events",
+ "description": "zwei Events in einem Paket",
+ "len": 80,
+ "roundtrip": true,
+ "fields": {
+  "unit_id": 1,
+  "boot_id": 2386186695,
+  "first_seq": 101,
+  "count": 2,
+  "events": [
+   {
+    "t_start_us": 3600000000,
+    "dur_ms": 40,
+    "ch": 0,
+    "kind": 1,
+    "flags": 8,
+    "det": 1,
+    "i_pre_ma": 120,
+    "i_post_ma": 2350,
+    "i_os_ma": 2900,
+    "i_peak_ma": 4100,
+    "raw_id": 500
+   },
+   {
+    "t_start_us": 3601234567,
+    "dur_ms": 50,
+    "ch": 1,
+    "kind": 2,
+    "flags": 0,
+    "det": 1,
+    "i_pre_ma": 121,
+    "i_post_ma": 2357,
+    "i_os_ma": 2911,
+    "i_peak_ma": 4113,
+    "raw_id": 0
+   }
+  ]
+ }
+}

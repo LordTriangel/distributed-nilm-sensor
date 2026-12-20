@@ -1,0 +1,7 @@
+{
+ "name": "rms_err_too_long",
+ "message": "rms",
+ "description": "245 Zeitpunkte × 1 Kanal = 514 Byte",
+ "len": 514,
+ "error": "too_long"
+}

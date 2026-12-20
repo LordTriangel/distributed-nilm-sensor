@@ -1,0 +1,7 @@
+{
+ "name": "rms_err_mask_zero",
+ "message": "rms",
+ "description": "ch_mask = 0",
+ "len": 24,
+ "error": "range"
+}

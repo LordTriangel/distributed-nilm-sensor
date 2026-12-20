@@ -1,0 +1,19 @@
+[Unit]
+Description=NILM: Messdaten der Sensoreinheiten annehmen (CoAP, UDP 5683)
+After=otbr-agent.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nilm
+Group=nilm
+StateDirectory=nilm
+Environment=TZ=UTC
+EnvironmentFile=-/etc/default/nilm
+# NILM_COAP_HOST in /etc/default/nilm auf die ML-EID des Pi setzen (ot-ctl ipaddr mleid), Plan 4.8/6.2
+ExecStart=/opt/nilm/bin/nilm-ingest --db /var/lib/nilm/nilm.db --host ${NILM_COAP_HOST}
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

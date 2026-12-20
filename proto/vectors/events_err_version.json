@@ -1,0 +1,7 @@
+{
+ "name": "events_err_version",
+ "message": "events",
+ "description": "Versionsbyte 2 statt 1",
+ "len": 80,
+ "error": "version"
+}

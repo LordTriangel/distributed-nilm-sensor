@@ -1,0 +1,15 @@
+{
+ "name": "sync_resp",
+ "message": "sync_resp",
+ "description": "Antwort des Pi, 36 Byte",
+ "len": 36,
+ "roundtrip": true,
+ "fields": {
+  "unit_id": 1,
+  "boot_id": 2386186695,
+  "seq": 1,
+  "t1_us": 61150456,
+  "t2_utc_ns": 1798200000123456789,
+  "t3_utc_ns": 1798200000123502001
+ }
+}

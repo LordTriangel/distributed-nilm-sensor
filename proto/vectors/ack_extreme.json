@@ -1,0 +1,13 @@
+{
+ "name": "ack_extreme",
+ "message": "ack",
+ "description": "Grenzwerte",
+ "len": 10,
+ "roundtrip": true,
+ "fields": {
+  "ack_seq": 4294967295,
+  "cfg_ver": 65535,
+  "flags": 65535,
+  "next_offset": 65535
+ }
+}

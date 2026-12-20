@@ -1,0 +1,10 @@
+[Unit]
+Description=NILM: Uhrmodell und UTC-Umrechnung (ein Durchlauf)
+
+[Service]
+Type=oneshot
+User=nilm
+Group=nilm
+StateDirectory=nilm
+Environment=TZ=UTC
+ExecStart=/opt/nilm/bin/nilm-proc --db /var/lib/nilm/nilm.db

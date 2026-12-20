@@ -1,0 +1,13 @@
+{
+ "name": "ack_raw",
+ "message": "ack",
+ "description": "Quittung auf w, 10 Byte, Fenster 501 noch unvollständig",
+ "len": 10,
+ "roundtrip": true,
+ "fields": {
+  "ack_seq": 500,
+  "cfg_ver": 0,
+  "flags": 1,
+  "next_offset": 320
+ }
+}

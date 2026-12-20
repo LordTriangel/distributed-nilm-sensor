@@ -1,0 +1,13 @@
+{
+ "name": "ack_normal",
+ "message": "ack",
+ "description": "Quittung 8 Byte, Bit 1 = Zeitabgleich jetzt",
+ "len": 8,
+ "roundtrip": true,
+ "fields": {
+  "ack_seq": 104,
+  "cfg_ver": 3,
+  "flags": 2,
+  "next_offset": null
+ }
+}

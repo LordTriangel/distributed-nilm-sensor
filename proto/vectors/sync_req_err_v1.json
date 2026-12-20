@@ -1,0 +1,7 @@
+{
+ "name": "sync_req_err_v1",
+ "message": "sync_req",
+ "description": "altes Format Version 1 (seq u16, 28 Byte, meshtest)",
+ "len": 28,
+ "error": "version"
+}

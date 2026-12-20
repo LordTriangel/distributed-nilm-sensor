@@ -1,0 +1,7 @@
+{
+ "name": "config_err_type",
+ "message": "config",
+ "description": "cfg_ver als Text statt Ganzzahl",
+ "len": 4,
+ "error": "range"
+}

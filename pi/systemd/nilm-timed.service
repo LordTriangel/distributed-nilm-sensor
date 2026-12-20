@@ -1,0 +1,20 @@
+[Unit]
+Description=NILM: Zeitdienst für die Sensoreinheiten (UDP 5690)
+After=otbr-agent.service chrony.service network-online.target
+Wants=network-online.target chrony.service
+
+[Service]
+Type=simple
+User=nilm
+Group=nilm
+StateDirectory=nilm
+Environment=TZ=UTC
+EnvironmentFile=-/etc/default/nilm
+ExecStart=/opt/nilm/bin/nilm-timed --db /var/lib/nilm/nilm.db --host ${NILM_COAP_HOST}
+Restart=always
+RestartSec=2
+# kurze Antwortzeiten: nicht hinter andere Prozesse anstellen
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target
