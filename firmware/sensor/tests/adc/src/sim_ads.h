@@ -1,7 +1,8 @@
 /*
  * Simulierter ADS131M08 hinter der Busschicht adc_bus (nur für Tests).
- * Bildet nach, was das Modul adc benutzt: Befehle NULL/RREG/WREG/RESET mit
- * Antwort im nächsten Rahmen, Ausgangs-CRC, Eingangs-CRC bei RX_CRC_EN,
+ * Bildet nach, was das Modul adc benutzt: Befehle NULL/RREG/WREG/RESET/
+ * STANDBY/WAKEUP mit Antwort im nächsten Rahmen (kein DRDY im Standby),
+ * Ausgangs-CRC, Eingangs-CRC bei RX_CRC_EN,
  * RESET-Bit, Reset und Synchronisation über SYNC/RESET, CHn_CFG.MUX,
  * CFG.GC_EN, fehlender Analogteil (kein DRDY) und falsche ID.
  * Das Verhalten folgt dem Plan 4.3, nicht einer geprüften Datenblattstelle.
@@ -35,6 +36,7 @@ struct sim_ads {
 	bool crc_err;
 	bool reg_map;                 /* STATUS.REG_MAP: Register geändert seit letztem Lesen von REGMAP_CRC */
 	bool clk_on;
+	bool standby;                 /* nach STANDBY bis WAKEUP oder Reset */
 	bool sync_low;
 	uint64_t sync_t0_us;
 	uint64_t now_us;

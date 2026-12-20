@@ -274,3 +274,24 @@ ZTEST(adc, test_lsb_scaling)
 	zassert_within((double)adc_lsb_na(1, 1.0f / 0.9879f), 9050.2, 0.1);
 	zassert_equal(adc_lsb_na(0, 1.0f), 0.0f);
 }
+
+ZTEST(adc, test_standby_wakeup)
+{
+	zassert_equal(adc_start(&dev, &cfg), 0);
+	zassert_equal(adc_standby(&dev), 0);
+	zassert_true(sim.standby);
+	/* im Standby kein DRDY */
+	zassert_equal(adc_resync(&dev), -ENODEV);
+	zassert_equal(adc_wakeup(&dev), 0);
+	zassert_false(sim.standby);
+	zassert_equal(adc_resync(&dev), 0);
+}
+
+ZTEST(adc, test_standby_with_rx_crc)
+{
+	cfg.rx_crc = true;
+	zassert_equal(adc_start(&dev, &cfg), 0);
+	zassert_equal(adc_standby(&dev), 0);
+	zassert_equal(sim.rx_crc_errors, 0u);
+	zassert_equal(adc_wakeup(&dev), 0);
+}
