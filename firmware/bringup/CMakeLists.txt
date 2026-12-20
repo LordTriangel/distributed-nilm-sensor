@@ -12,11 +12,16 @@ cmake_minimum_required(VERSION 3.20.0)
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(nilm_bringup)
 
+# ads131m08_ll liegt seit AP1 (Softwareplan 11.1) in firmware/lib/ads131m08 und
+# wird mit firmware/sensor und firmware/acqtest geteilt.
+set(ADS_LL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../lib/ads131m08)
+target_include_directories(app PRIVATE ${ADS_LL_DIR})
+
 target_sources(app PRIVATE
 	src/main.c
 	src/bu_pins.c
 	src/bu_drdy.c
-	src/ads131m08_ll.c
+	${ADS_LL_DIR}/ads131m08_ll.c
 	src/bu_ads.c
 	src/bu_power.c
 	src/bu_clkout.c

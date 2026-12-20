@@ -2,7 +2,7 @@
 
 Inbetriebnahme einer frisch bestückten Sensoreinheit (PCB Rev. 1.5). Plan, Prüfungen und Begründungen: `docs/bringup/BRINGUP-FIRMWARE-PLAN.md`.
 
-Die Anwendung nutzt die Board-Definition aus `../sensor/boards/` (über `BOARD_ROOT`) und ändert sie nicht. Zusätzlich gibt es nur ein Overlay für den Ersatztakt (PWM20 auf P1.00).
+Die Anwendung nutzt die Board-Definition aus `../sensor/boards/` (über `BOARD_ROOT`) und ändert sie nicht. Zusätzlich gibt es nur ein Overlay für den Ersatztakt (PWM20 auf P1.00). Rahmen, Befehle und CRC des ADS131M08 kommen aus `../lib/ads131m08/` (gemeinsam mit `sensor/` und `acqtest/`).
 
 ## Bauen und Flashen
 
@@ -19,6 +19,7 @@ Konsole wie beim Sensor-Build: COM-Port des XIAO, 115200 Baud.
 
 ```
 west twister -T distributed-nilm-sensor/firmware/bringup/tests -p native_sim
+# ohne 32-bit-Multilib (z. B. Linux-Container): -p native_sim/native/64
 ```
 
 ## Befehle
