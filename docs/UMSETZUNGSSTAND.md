@@ -9,8 +9,8 @@ Legende: ✅ erledigt · 🔶 begonnen / teilweise · ⬜ offen
 | MS | Ziel | Status |
 |---|---|---|
 | **M0 Grundgerüst** | 22.11.2026 | 🔶 Firmware-Seite fertig, Pi/OTBR offen |
-| M1 ADC am Steckbrett | 06.12.2026 | ⬜ |
-| M2 Hardware-Kette und Zeit | 20.12.2026 | ⬜ |
+| M1 ADC am Steckbrett | 06.12.2026 | 🔶 `src/adc/` gebaut & 7/7 Host-Tests grün; SCT-Referenzmessung offen |
+| M2 Hardware-Kette und Zeit | 20.12.2026 | 🔶 `src/acq/` Stufe A/B gebaut & 2/2 Host-Tests grün; T-ACQ-0 / Hardwaretest offen |
 | M3 Erkennung und Speicher | 10.01.2027 | ⬜ |
 | M4 Gesamtkette | 24.01.2027 | ⬜ |
 | M5 Betrieb und Energie | 07.02.2027 | ⬜ |
@@ -37,6 +37,13 @@ Abnahme laut Plan: Einheit erscheint in `ot-ctl child table`, Echo über 1 h ohn
 | Ping und CoAP-Echo, 1 h ohne Abriss | 🔶 | 16.11. | etwa 40 min Dauerverkehr mit eigener UDP-Quittung statt CoAP (Testfirmware `firmware/meshtest`), 1-h-Lauf steht aus |
 
 **Mesh-Test 16.11.2026:** Zeitstempelfehler zwischen zwei Knoten 0,7 ms im Mittel (SED, ein Hop), größter Wert über 992 Flanken 19,8 ms (Poll 100 ms). Bericht: Arbeitsordner `analyse/mesh-test-2026-11-16/MESH-TEST-UND-ARCHITEKTURBEWERTUNG.md`.
+
+## M1/M2: Sensoreinheit (`firmware/sensor/src/adc/`, `src/acq/`)
+
+| Schritt | Status | Datum | Beleg / Notiz |
+|---|---|---|---|
+| Produktiver ADS131M08-Treiber (`src/adc/`) inkl. Unit-Tests (`tests/adc_ll/`) | 🔶 | 20.12. | Commit `7d83700`: `ads131m08_ll.c/.h` (Rahmen, Befehle, `RX_CRC_EN`, `CLOCK` für 8,192/4,096/2,048 MHz mit `XTAL_DIS`, `DRDY`-Periodenprüfung, Gain/OCAL/GCAL, optional Global-Chop) + `ads131m08.c/.h` (transportunabhängig über `bus_ops`, `t_REGACQ`, Register-Verify, `STANDBY`/`WAKEUP`). Host-Tests mit `gcc -Wall -Wextra -Werror` (Minimal-`ztest`-Shim, da `native_sim` unter Windows nicht lokal lief): **7/7 grün**; auf Hardware noch nicht gelaufen. |
+| Erfassungskette Stufe A & B (`src/acq/`) inkl. Zeit-Unit-Tests (`tests/acq_time/`) | 🔶 | 20.12. | Commit `e84278a`: `acq_stage_a.c` (Zephyr `spi23` + DRDY-IRQ) und `acq_stage_b.c` (nrfx 4.1: geteiltes `gpiote20`, `DPPIC20`, `SPIM23` RX-ArrayList mit `PRESCALER`, `PSEL.CSN` getrennt, B-CS1/B-CS2 wählbar, Errata `0xC80` umschaltbar, `TIMER21`/`TIMER22` statt MPSL-`TIMER20`, GRTC-Capture A1/A2). Feld-Build `build/sensor` (NCS v3.4.2): **0 Fehler**, FLASH 61 640 B (2,96 %), RAM 9 984 B (1,91 %). Labor-Build `build/sensor_lab` (`-DFILE_SUFFIX=lab`): **0 Fehler**, FLASH 118 704 B (5,69 %), RAM 28 560 B (5,46 %). `tests/acq_time` Host-Tests: **2/2 grün**. Hardwaretest (`T-ACQ-0`, Logikanalysator) und `west twister` auf `native_sim` stehen noch aus. |
 
 ## Erkenntnisse und Abweichungen vom Plan
 
