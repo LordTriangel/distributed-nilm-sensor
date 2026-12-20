@@ -132,7 +132,12 @@ static void execute(const uint8_t *tx)
 		sim.resp = status();
 	} else if (cmd == ADS_CMD_RESET) {
 		regs_reset();
+		sim.standby = false;
 		sim.resp = ADS_RESET_ACK;
+	} else if (cmd == ADS_CMD_STANDBY || cmd == ADS_CMD_WAKEUP) {
+		/* Antwort = Befehlswort [prüfen, SBAS950B Tabelle Befehle] */
+		sim.standby = (cmd == ADS_CMD_STANDBY);
+		sim.resp = cmd;
 	} else if ((cmd & 0xE000u) == 0xA000u) {
 		sim.resp = (addr == ADS_REG_STATUS) ? status()
 			   : (addr == ADS_REG_ID)   ? sim.id
@@ -171,7 +176,7 @@ static uint32_t period_ns(void)
 
 static bool converting(void)
 {
-	return sim.analog_on && sim.clk_on && !sim.sync_low;
+	return sim.analog_on && sim.clk_on && !sim.sync_low && !sim.standby;
 }
 
 static int bus_drdy_wait(const struct adc_bus *bus, uint32_t timeout_us)

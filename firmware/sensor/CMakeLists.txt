@@ -25,6 +25,7 @@ target_sources(app PRIVATE
 	src/adc/adc.c
 	src/adc/adc_bus_zephyr.c
 	src/acq/acq_stufe_a.c
+	src/acq/acq_time.c
 	src/pwr/pwr.c
 	${FW_LIB}/ads131m08/ads131m08_ll.c
 )
