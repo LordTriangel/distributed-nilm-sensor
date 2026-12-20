@@ -1,0 +1,12 @@
+/*
+ * Anwendungs-Overlay für den Labor-Build (-DFILE_SUFFIX=lab, Stufe A).
+ * Überschreibt sensoreinheit_rev15_nrf54lm20a_cpuapp.overlay, sodass
+ * spi23 für den Zephyr-SPI-Treiber (Stufe A) aktiviert bleibt.
+ * Board-DTS bleibt unverändert.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+&spi23 {
+	status = "okay";
+};

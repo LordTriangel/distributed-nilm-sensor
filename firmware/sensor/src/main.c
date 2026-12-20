@@ -11,14 +11,16 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/logging/log.h>
 
+#include "acq.h"
+
 LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 
 static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
 
 int main(void)
 {
-	LOG_INF("NILM-Sensoreinheit, Board %s, ADC-Takt %d Hz",
-		CONFIG_BOARD_TARGET, CONFIG_NILM_ADC_CLK_HZ);
+	LOG_INF("NILM-Sensoreinheit, Board %s, ADC-Takt %d Hz, %s",
+		CONFIG_BOARD_TARGET, CONFIG_NILM_ADC_CLK_HZ, acq_backend_name());
 
 	if (!gpio_is_ready_dt(&led) ||
 	    gpio_pin_configure_dt(&led, GPIO_OUTPUT_INACTIVE) != 0) {

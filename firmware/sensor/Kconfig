@@ -12,6 +12,80 @@ config NILM_ADC_CLK_HZ
 	  2048000 = VLP, jeweils 4 kSPS. Die Firmware prüft beim Start die
 	  DRDY-Periode und verweigert den Messbetrieb bei Abweichung.
 
+config NILM_ADC_GLOBAL_CHOP
+	bool "ADS131M08 Global-Chop (CFG.GC_EN) aktivieren"
+	default n
+	help
+	  Optionales Flag (Einheit-01-Test am 19.12.2026: reduziert internen
+	  DC-Offset stark, senkt aber die effektive Ausgaberate auf ~1,33 kSPS).
+	  Im Normalbetrieb aus lassen.
+
+choice NILM_ACQ_STAGE
+	prompt "Erfassungskette (Plan Abschnitt 4.4)"
+	default NILM_ACQ_STAGE_B
+
+config NILM_ACQ_STAGE_A
+	bool "Stufe A: Zephyr-SPI + DRDY-Interrupt (Labor / M1)"
+	depends on SPI
+	help
+	  Liest einen Rahmen je DRDY über spi23. Nur für Labor, Skalierung und
+	  Stromvergleich gegen Stufe B.
+
+config NILM_ACQ_STAGE_B
+	bool "Stufe B: Hardware-Kette (nrfx GPIOTE20/DPPI/SPIM23/TIMER/GRTC)"
+	select NRFX_GPPI
+	select NRFX_TIMER
+	select NRFX_SPIM
+	help
+	  Zielarchitektur ab M2. Erfordert, dass spi23 per Overlay deaktiviert
+	  und timer21/timer22 aktiviert sind.
+
+endchoice
+
+if NILM_ACQ_STAGE_B
+
+config NILM_ACQ_SPI_HZ
+	int "SPIM23-Taktfrequenz in Hz (Stufe B, max. 8000000)"
+	default 8000000
+	range 125000 8000000
+	help
+	  Auf dem nRF54LM20A wird der gerade PRESCALER aus 16 MHz berechnet.
+
+choice NILM_ACQ_CS_MODE
+	prompt "Chipselect-Variante für P3.06 (kein HW-CSN möglich)"
+	default NILM_ACQ_CS_GPIOTE
+
+config NILM_ACQ_CS_GPIOTE
+	bool "B-CS1: P3.06 per GPIOTE20-Task über DPPI"
+	help
+	  Schaltet CS für jeden Rahmen einzeln. t_d(CSSC) >= 16 ns in T-ACQ-0
+	  mit Logikanalysator prüfen.
+
+config NILM_ACQ_CS_ALWAYS_LOW
+	bool "B-CS2: P3.06 dauerhaft low während der Kette"
+	help
+	  Rückfallvariante gemäß ADS131M08-Datenblatt (SBAS950B S. 90); mit
+	  RX_CRC_EN und Ausgangs-CRC verwenden.
+
+endchoice
+
+config NILM_ACQ_GRTC_ALWAYS_ON
+	bool "GRTC-Anker Variante A1: SYSCOUNTER aktiv halten"
+	default y
+	help
+	  Ruft nrfx_grtc_active_request_set(true) beim Start der Kette auf,
+	  damit TASKS_CAPTURE auch bei schlafender CPU funktioniert (A1).
+	  Abwählen für Variante A2 (ISR-Zeitstempel + Ausgleichsgerade).
+
+config NILM_ACQ_ERRATA_C80
+	bool "nRF54L-Errata-55/69-Workaround (+0xC80 = 0x82) anwenden"
+	default y
+	help
+	  Schreibt 0x82 in SPIM23 + 0xC80 bei Kettenstart (wie nrfx_spim.c).
+	  Für T-ACQ-0 abschaltbar.
+
+endif # NILM_ACQ_STAGE_B
+
 endmenu
 
 source "Kconfig.zephyr"

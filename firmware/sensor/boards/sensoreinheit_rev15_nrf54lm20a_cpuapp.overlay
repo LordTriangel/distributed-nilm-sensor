@@ -1,0 +1,22 @@
+/*
+ * Anwendungs-Overlay für den Feld-Build (Stufe B, Plan 4.2/4.4).
+ * Board-DTS unter boards/hm/sensoreinheit_rev15/ bleibt unverändert.
+ *
+ * - spi23 disabled: SPIM23 wird direkt über nrfx bedient (kein IRQ-Konflikt).
+ * - timer21 (TIMER_A, DRDY) und timer22 (TIMER_B, END) aktiviert;
+ *   timer20 bleibt frei für MPSL.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+&spi23 {
+	status = "disabled";
+};
+
+&timer21 {
+	status = "okay";
+};
+
+&timer22 {
+	status = "okay";
+};

@@ -1,0 +1,5 @@
+tests:
+  nilm.sensor.acq_time:
+    platform_allow:
+      - native_sim
+      - native_sim/native/64
