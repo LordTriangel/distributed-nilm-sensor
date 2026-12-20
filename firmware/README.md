@@ -4,6 +4,8 @@
 |---|---|---|---|
 | `sensor/` | Zephyr-Anwendung der Sensoreinheit, eigene Board-Definition `sensoreinheit_rev15` | XIAO nRF54LM20A auf PCB Rev. 1.5 | v3.4.2 (gepinnt in `west.yml`) |
 | `bringup/` | Bring-Up-Firmware für frisch bestückte Platinen (Shell `bu …`), nutzt das Board aus `sensor/` | XIAO nRF54LM20A auf PCB Rev. 1.5 | v3.4.2 |
+| `acqtest/` | T-ACQ-0: Minimalprogramm der Erfassungskette Stufe B (DPPI, SPIM23-Listenmodus, GRTC-Anker), Shell `acq …`, Ablauf in `acqtest/README.md` | XIAO nRF54LM20A auf PCB Rev. 1.5 | v3.4.2 |
+| `lib/` | Gemeinsamer Code ohne Zephyr-Abhängigkeit: `ads131m08/` (Rahmen, Befehle, CRC, Registerfelder), `capout/` (Mitschnittformat von `bu cap out`); eingebunden von `sensor/`, `bringup/`, `acqtest/` | – | – |
 | `rcp/` | Bauanleitung und fertige Datei für den Thread-Funkkoprozessor (RCP) am Pi | nRF52840-Dongle | v3.4.2 |
 
 ## SDK-Strategie (E9)
@@ -52,6 +54,9 @@ west build -b sensoreinheit_rev15/nrf54lm20a/cpuapp distributed-nilm-sensor/firm
 # Labor-Build (Shell, mehr Logging) statt prj.conf mit prj_lab.conf
 west build -b sensoreinheit_rev15/nrf54lm20a/cpuapp distributed-nilm-sensor/firmware/sensor -d build/sensor_lab -- -DFILE_SUFFIX=lab
 
+# T-ACQ-0 (Erfassungskette Stufe B)
+west build -b sensoreinheit_rev15/nrf54lm20a/cpuapp distributed-nilm-sensor/firmware/acqtest -d build/acqtest
+
 # Flashen über den Onboard-Debugger des XIAO (USB-C, CMSIS-DAP, OpenOCD)
 west flash -d build/sensor --openocd C:/nordic/openocd/xpack-openocd-0.12.0-7/bin/openocd.exe
 
@@ -60,6 +65,18 @@ west flash -d build/sensor -r nrfutil
 ```
 
 Konsole: serielles Terminal am COM-Port des XIAO-Debuggers, 115200 Baud.
+
+ADC-Takt: `CONFIG_NILM_ADC_CLK_HZ` übernimmt `clock-frequency` des Knotens `ads131m08` aus der Board-Definition (8,192 MHz, X1 auf Einheit 01). Leistungsmodus und OSR folgen daraus (HR/1024, LP/512, VLP/256), ebenso alle Raster (`sensor/src/adc/adc_raster.h`). Für einen anderen Oszillator ein Overlay mit `clock-frequency` anlegen; ein abweichender Wert nur in `prj.conf` bricht den Build ab (BUILD_ASSERT). Beim Start misst die Firmware die DRDY-Periode und verweigert den Messbetrieb bei mehr als 1 % Abweichung.
+
+Labor-Build, wichtigste Kommandos: `adc info|probe|reg|wreg|gc|sclk|offset`, `acq stats|start|stop`, `cap run|out|info|rms` (Format wie `bu cap`, `tools/capture/capture.py run --prefix cap`), `pwr`.
+
+## Modultests (ohne Hardware)
+
+```
+west twister -p native_sim -T distributed-nilm-sensor/firmware
+```
+
+Im Linux-Container ohne 32-bit-Multilib `-p native_sim/native/64`. Enthalten: `sensor/tests/adc` (ads131m08-Bibliothek, Modul `adc` gegen einen simulierten ADS131M08, Raster für 8,192 MHz und 2,000 MHz, Mitschnittformat), `sensor/tests/proto`, `bringup/tests/ads_ll`, `acqtest/tests/anchor_stats`.
 
 Die Toolchain v3.4.2 bringt kein OpenOCD mit. Getestet am 13.11.2026: xPack OpenOCD 0.12.0-7 (github.com/xpack-dev-tools/openocd-xpack, entpackt nach `C:\nordic\openocd`) flasht das XIAO über CMSIS-DAP. Beim ersten Mal war der Chip gesperrt (AP lock); OpenOCD hat ihn automatisch gelöscht und entsperrt, die Seeed-Demo ist damit weg.
 
