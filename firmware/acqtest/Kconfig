@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT
+
+mainmenu "NILM-Sensoreinheit T-ACQ-0 (Erfassungskette Stufe B)"
+
+menu "ADC (gemeinsam mit firmware/sensor)"
+rsource "../sensor/src/adc/Kconfig"
+endmenu
+
+menu "acqtest"
+
+config ACQTEST_BUF_KB
+	int "Großer RAM-Puffer für Mitschnitt bzw. lineare DMA in KiB"
+	default 384
+	range 16 448
+	help
+	  Ring-Modus: gespeichert werden nur die Kanäle der Maske, 3 Byte je
+	  Kanal und Rahmen. 384 KiB reichen bei 4 kSPS für 10 s mit 3 Kanälen
+	  (360 000 Byte) [Rechnung]. Linear-Modus: volle Rahmen (30 Byte), also
+	  höchstens 384 KiB / 30 B / 4000 1/s = 3,2 s.
+
+config ACQTEST_MAX_BLOCKS
+	int "Höchstzahl Blöcke je Lauf (Blockprotokoll)"
+	default 1024
+	help
+	  1024 Blöcke zu 20 ms = 20,48 s. Je Block 18 Byte Protokoll.
+
+endmenu
+
+source "Kconfig.zephyr"

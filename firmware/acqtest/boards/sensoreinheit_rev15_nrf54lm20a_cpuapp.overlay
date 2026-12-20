@@ -1,0 +1,12 @@
+/*
+ * Nur für firmware/acqtest: SPIM23 gehört der Kette Stufe B (src/chain.c),
+ * nicht dem Zephyr-SPI-Treiber. Die Board-Definition bleibt unverändert;
+ * Pins (spi23_default) und CS/DRDY/SYNC/CLK_EN werden weiterhin aus ihr
+ * gelesen.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+&spi23 {
+	status = "disabled";
+};
