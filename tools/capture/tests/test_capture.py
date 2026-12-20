@@ -119,3 +119,27 @@ def test_firmware_error_aborts_immediately():
 def test_marker_found():
     ser = FakeSerial(["warte auf |I| > 300 mA (33557 LSB) auf Maske 0x01, höchstens 60 s\r\n", "CAP DONE frames=1 trig=0\r\n"])
     assert "CAP DONE" in capture._read_until(ser, "CAP DONE", 5)
+
+
+def test_serial_commands_prefix():
+    """capture.py run spricht Bring-Up ('bu cap'), Sensor-Labor-Build ('cap') und acqtest ('acq')."""
+    args = capture.argparse.Namespace(prefix="bu cap", ms=2000, mask=0xFF, trig_ma=0, pre_ms=200, timeout=60)
+    assert capture.serial_commands(args) == ("bu cap run 2000 0xff 0 200 60", "bu cap out")
+    args.prefix = " acq "
+    args.mask = 0x07
+    assert capture.serial_commands(args) == ("acq run 2000 0x7 0 200 60", "acq out")
+
+
+def test_header_with_extra_keys_from_capout():
+    """firmware/lib/capout hängt fdata_mhz an; zusätzliche Schlüssel stören nicht."""
+    lines = firmware_output([[1, -1]] * 4, 0x03)
+    lines[1] = lines[1] + " fdata_mhz=3906250"
+    cap = capture.parse_lines(lines)
+    assert cap.header["fdata_mhz"] == 3906250
+    assert cap.raw[1] == [-1] * 4
+
+
+def test_acqtest_errors_abort():
+    ser = FakeSerial(["uart:~$ acq run 1000 0x7 0 200 60\r\n", "Einstellung ungültig\r\n"])
+    with pytest.raises(capture.CaptureError, match="Einstellung ungültig"):
+        capture._read_until(ser, "CAP DONE", 5)

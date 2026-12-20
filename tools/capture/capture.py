@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Mitschnitt der Bring-Up-Firmware holen und auswerten (``bu cap``).
+"""Mitschnitt der Firmware holen und auswerten (``bu cap``, ``cap``, ``acq``).
+
+Das Format von ``bu cap out`` (firmware/bringup) sprechen auch die
+Sensor-Firmware im Labor-Build (``cap run/out``) und firmware/acqtest
+(``acq run/out``); mit ``--prefix`` wählt ``run`` die Kommandos.
 
 Beispiele (Windows, Konsole des XIAO auf COM11)::
 
@@ -8,6 +12,10 @@ Beispiele (Windows, Konsole des XIAO auf COM11)::
 
     # Einschaltvorgang auf CH0: warten, bis |I| > 0,3 A, 200 ms Vorlauf, 3 s gesamt
     python capture.py run --port COM11 --ms 3000 --mask 0x01 --trig-ma 300 --out led_lampe
+
+    # Sensor-Firmware (Labor-Build) bzw. T-ACQ-0 statt Bring-Up
+    python capture.py run --port COM11 --prefix cap --ms 2000 --out sensor_lab
+    python capture.py run --port COM11 --prefix acq --ms 4000 --mask 0x07 --out acqtest
 
     # Terminal-Mitschnitt (PuTTY o. Ä.) von 'bu cap out' nachträglich auswerten
     python capture.py parse putty.log --out led_lampe
@@ -223,9 +231,11 @@ def parse_cal(text: str | None) -> dict[int, float]:
     return cal
 
 
-# Fehlermeldungen von bu cap (firmware/bringup/src/bu_cap.c), bei denen nichts mehr kommt
+# Fehlermeldungen von bu cap (firmware/bringup/src/bu_cap.c), cap (firmware/sensor/src/diag/cap.c)
+# und acq (firmware/acqtest/src/acq_shell.c), bei denen nichts mehr kommt
 FW_ERRORS = ("keine Auslösung", " ms bei ", "kein DRDY", "Lesefehler", "Kanalmaske leer",
-             "kein Mitschnitt", "command not found", "wrong parameter count")
+             "kein Mitschnitt", "Einstellung ungültig", "command not found",
+             "wrong parameter count")
 
 
 def _check_fw_error(line: str) -> None:
@@ -251,6 +261,13 @@ def _read_until(ser, marker: str, timeout_s: float, keep: list[str] | None = Non
     raise CaptureError(f"Zeitüberschreitung, '{marker}' nicht gesehen (letzte Zeile: {buf.strip()!r})")
 
 
+def serial_commands(args) -> tuple[str, str]:
+    """Kommandos für Mitschnitt und Ausgabe, z. B. 'bu cap run …' und 'bu cap out'."""
+    prefix = " ".join(args.prefix.split())
+    run = f"{prefix} run {args.ms} {args.mask:#x} {args.trig_ma} {args.pre_ms} {args.timeout}"
+    return run, f"{prefix} out"
+
+
 def run_serial(args) -> Capture:
     try:
         import serial  # pyserial
@@ -258,14 +275,14 @@ def run_serial(args) -> Capture:
         raise CaptureError("pyserial fehlt: pip install pyserial") from exc
     with serial.Serial(args.port, args.baud, timeout=0.5) as ser:
         ser.reset_input_buffer()
-        cmd = f"bu cap run {args.ms} {args.mask:#x} {args.trig_ma} {args.pre_ms} {args.timeout}\r\n"
-        ser.write(cmd.encode())
-        print(f"> {cmd.strip()}")
+        run_cmd, out_cmd = serial_commands(args)
+        ser.write(f"{run_cmd}\r\n".encode())
+        print(f"> {run_cmd}")
         if args.trig_ma:
             print("Last jetzt AUS lassen (Grundlinie 100 ms), dann einschalten …")
         done = _read_until(ser, "CAP DONE", args.timeout + args.ms / 1000 + 10)
         print(ANSI.sub("", done).strip())
-        ser.write(b"bu cap out\r\n")
+        ser.write(f"{out_cmd}\r\n".encode())
         lines: list[str] = []
         # 11,5 kB/s bei 115200 Baud, Hex verdoppelt: großzügig rechnen
         _read_until(ser, "CAP END", 30 + 3 * 8 * 3 * args.ms * 4 / 11500, keep=lines)
@@ -283,6 +300,9 @@ def main(argv=None) -> int:
     r.add_argument("--trig-ma", type=int, default=0)
     r.add_argument("--pre-ms", type=int, default=200)
     r.add_argument("--timeout", type=int, default=60)
+    r.add_argument("--prefix", default="bu cap",
+                   help="Kommando der Firmware: 'bu cap' (Bring-Up), 'cap' (Sensor, Labor-Build), "
+                        "'acq' (acqtest)")
     p = sub.add_parser("parse", help="gespeicherte Ausgabe von 'bu cap out' auswerten")
     p.add_argument("logfile", type=Path)
     for s in (r, p):
