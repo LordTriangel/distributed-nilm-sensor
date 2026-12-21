@@ -1,0 +1,22 @@
+/* Kleine Ringe, damit Überlauf und Rotieren im Test vorkommen: 4 Sektoren
+ * je Ring wie in Plan 4.7 aufgebaut (raw_log: 3 Flash-Sektoren je Sektor).
+ */
+/delete-node/ &slot1_partition;
+/delete-node/ &scratch_partition;
+
+&flash0 {
+	partitions {
+		ev_log_partition: partition@75000 {
+			label = "ev_log";
+			reg = <0x00075000 DT_SIZE_K(16)>;
+		};
+		rms_log_partition: partition@79000 {
+			label = "rms_log";
+			reg = <0x00079000 DT_SIZE_K(16)>;
+		};
+		raw_log_partition: partition@80000 {
+			label = "raw_log";
+			reg = <0x00080000 DT_SIZE_K(48)>;
+		};
+	};
+};
