@@ -1,8 +1,7 @@
 /*
- * Labor-Build: Shell-Kommandos für acq und den pwr-Stub.
+ * Labor-Build: Shell-Kommandos für acq.
  *
  *   acq stats | start | stop
- *   pwr
  *
  * SPDX-License-Identifier: MIT
  */
@@ -72,14 +71,3 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_acq,
 	SHELL_SUBCMD_SET_END
 );
 SHELL_CMD_REGISTER(acq, &sub_acq, "Erfassung (Modul acq)", NULL);
-
-static int cmd_pwr(const struct shell *sh, size_t argc, char **argv)
-{
-	ARG_UNUSED(argc);
-	ARG_UNUSED(argv);
-	shell_print(sh, "Analogteil: %s", pwr_analog_str(pwr_analog_get()));
-	shell_print(sh, "neuer Startversuch in ANALOG_AUS alle %u s (Stub, Plan 4.9)",
-		    CONFIG_NILM_PWR_RETRY_S);
-	return 0;
-}
-SHELL_CMD_REGISTER(pwr, NULL, "Zustand des Analogteils (pwr-Stub)", cmd_pwr);

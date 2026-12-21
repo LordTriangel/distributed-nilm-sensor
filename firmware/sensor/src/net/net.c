@@ -1,0 +1,758 @@
+/*
+ * Thread, CoAP und Zeitabgleich, Beschreibung in net.h.
+ *
+ * Der net-Thread wartet auf jede Antwort (höchstens CoAP-Timeout mal
+ * Versuche); die Rückrufe von OpenThread laufen in dessen Workqueue und
+ * reichen nur Daten und ein Semaphor weiter. Ein laufender Austausch lässt
+ * sich in OpenThread nicht abbrechen, deshalb trägt jeder eine Nummer
+ * (gen): eine verspätete Antwort auf einen alten Austausch zählt nicht.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/random/random.h>
+
+#include <openthread.h>
+#include <openthread/coap.h>
+#include <openthread/dataset.h>
+#include <openthread/ip6.h>
+#include <openthread/link.h>
+#include <openthread/message.h>
+#include <openthread/platform/radio.h>
+#include <openthread/thread.h>
+#include <openthread/udp.h>
+
+#include "cfg.h"
+#include "diag.h"
+#include "net.h"
+#include "net_plan.h"
+#include "status.h"
+#include "store.h"
+#include "tsync.h"
+
+LOG_MODULE_REGISTER(net, LOG_LEVEL_INF);
+
+#define NET_STACK      4096
+#define NET_PRIORITY   K_PRIO_PREEMPT(5)
+#define COAP_PORT      5683u
+#define COAP_TOKEN_LEN 4u
+#define ACK_TIMEOUT_MS 2000u /* Plan 4.8: 2-3 s je Versuch, keine wachsende Wartezeit */
+#define ACK_RETRANSMIT 1u
+#define EXCHANGE_MS    (ACK_TIMEOUT_MS * (ACK_RETRANSMIT + 1u) + 2000u)
+#define WDT_FEED_MS    10000u
+
+static otInstance *ot;
+static otUdpSocket sync_sock;
+static struct k_thread net_tcb;
+static K_THREAD_STACK_DEFINE(net_stack, NET_STACK);
+static K_SEM_DEFINE(wake, 0, 1);
+static K_SEM_DEFINE(resp_sem, 0, 1);
+static K_SEM_DEFINE(sync_sem, 0, 1);
+static K_SEM_DEFINE(radio_off_sem, 0, 1);
+
+static atomic_t attached, radio_on, provisioned, req_status, req_sync;
+static atomic_t gen;
+
+static struct cfg cfg;
+static uint32_t cfg_seen;
+static struct net_plan plan;
+static struct net_plan_cfg pcfg;
+static struct tsync ts;           /* nur unter der OpenThread-Sperre */
+static uint64_t utc_ref_ns, utc_ref_us;
+
+static struct {
+	enum net_state state;
+	uint32_t tx_ok, tx_timeout, tx_rejected, tx_dropped, tx_errors, detaches;
+	uint64_t last_ack_us;
+} st;
+
+static struct {
+	otCoapCode code;
+	otError err;
+	uint16_t len;
+	uint8_t buf[NILM_MAX_PAYLOAD + 1u]; /* ein Byte mehr: zu lange Antworten erkennen */
+} resp;
+
+const char *net_state_str(enum net_state s)
+{
+	static const char *const n[] = { "aus", "GETRENNT", "ANMELDEN", "ZEIT", "BETRIEB" };
+
+	return (unsigned int)s < ARRAY_SIZE(n) ? n[s] : "?";
+}
+
+/* ------------------------------------------------------------ OpenThread */
+static void on_state(otChangedFlags flags, void *ctx)
+{
+	otDeviceRole role;
+	bool up;
+
+	ARG_UNUSED(ctx);
+	if ((flags & (OT_CHANGED_THREAD_ROLE | OT_CHANGED_ACTIVE_DATASET)) == 0u) {
+		return;
+	}
+	role = otThreadGetDeviceRole(ot);
+	up = role == OT_DEVICE_ROLE_CHILD || role == OT_DEVICE_ROLE_ROUTER ||
+	     role == OT_DEVICE_ROLE_LEADER;
+	if (atomic_set(&attached, up) != (atomic_val_t)up) {
+		if (!up) {
+			st.detaches++;
+		}
+		k_sem_give(&wake);
+	}
+}
+
+static struct openthread_state_changed_callback state_cb = { .otCallback = on_state };
+
+static void on_response(void *ctx, otMessage *msg, const otMessageInfo *info, otError err)
+{
+	ARG_UNUSED(info);
+	if ((atomic_val_t)(uintptr_t)ctx != atomic_get(&gen)) {
+		return;
+	}
+	resp.err = err;
+	resp.len = 0;
+	if (err == OT_ERROR_NONE) {
+		resp.code = otCoapMessageGetCode(msg);
+		resp.len = otMessageRead(msg, otMessageGetOffset(msg), resp.buf, sizeof(resp.buf));
+	}
+	k_sem_give(&resp_sem);
+}
+
+static void on_sync(void *ctx, otMessage *msg, const otMessageInfo *info)
+{
+	uint64_t t4 = diag_now_us();
+	uint8_t buf[NILM_SYNC_RESP_LEN + 1u];
+	struct nilm_sync_resp m;
+	uint16_t n;
+
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(info);
+	n = otMessageRead(msg, otMessageGetOffset(msg), buf, sizeof(buf));
+	if (tsync_response(&ts, buf, n, t4)) {
+		if (nilm_sync_resp_decode(buf, n, &m) == NILM_PROTO_OK) {
+			utc_ref_ns = m.t3_utc_ns;
+			utc_ref_us = t4;
+		}
+		k_sem_give(&sync_sem);
+	}
+}
+
+static bool server_addr(otIp6Address *a)
+{
+	static const uint8_t none[16];
+
+	if (memcmp(cfg.unit.server, none, sizeof(none)) != 0) {
+		memcpy(a->mFields.m8, cfg.unit.server, sizeof(cfg.unit.server));
+		return true;
+	}
+	return sizeof(CONFIG_NILM_SERVER_ADDR) > 1u &&
+	       otIp6AddressFromString(CONFIG_NILM_SERVER_ADDR, a) == OT_ERROR_NONE;
+}
+
+static void poll_period(uint32_t ms)
+{
+	openthread_mutex_lock();
+	(void)otLinkSetPollPeriod(ot, ms);
+	openthread_mutex_unlock();
+}
+
+/* ------------------------------------------------------------ CoAP */
+/* 0 = Antwort in resp, -ETIMEDOUT, -EIO (nicht gesendet) */
+static int exchange(otCoapCode method, const char *path, const char *query, const uint8_t *payload,
+		    uint16_t len)
+{
+	static const otCoapTxParameters tx = {
+		.mAckTimeout = ACK_TIMEOUT_MS,
+		.mAckRandomFactorNumerator = 1,
+		.mAckRandomFactorDenominator = 1,
+		.mMaxRetransmit = ACK_RETRANSMIT,
+	};
+	otMessageInfo mi = { .mPeerPort = COAP_PORT };
+	otError e = OT_ERROR_NO_BUFS;
+	uintptr_t g;
+	otMessage *m;
+
+	openthread_mutex_lock();
+	g = (uintptr_t)(atomic_inc(&gen) + 1);
+	k_sem_reset(&resp_sem);
+	(void)otLinkSetPollPeriod(ot, cfg.op.poll_active_ms);
+	m = server_addr(&mi.mPeerAddr) ? otCoapNewMessage(ot, NULL) : NULL;
+	if (m != NULL) {
+		otCoapMessageInit(m, OT_COAP_TYPE_CONFIRMABLE, method);
+		otCoapMessageGenerateToken(m, COAP_TOKEN_LEN);
+		e = otCoapMessageAppendUriPathOptions(m, path);
+		if (e == OT_ERROR_NONE && len > 0u) {
+			e = otCoapMessageAppendContentFormatOption(
+				m, OT_COAP_OPTION_CONTENT_FORMAT_OCTET_STREAM);
+		}
+		if (e == OT_ERROR_NONE && query != NULL) {
+			e = otCoapMessageAppendUriQueryOptions(m, query);
+		}
+		if (e == OT_ERROR_NONE && len > 0u) {
+			e = otCoapMessageSetPayloadMarker(m);
+		}
+		if (e == OT_ERROR_NONE && len > 0u) {
+			e = otMessageAppend(m, payload, len);
+		}
+		if (e == OT_ERROR_NONE) {
+			e = otCoapSendRequestWithParameters(ot, m, &mi, on_response, (void *)g, &tx);
+		}
+		if (e != OT_ERROR_NONE) {
+			otMessageFree(m);
+		}
+	}
+	openthread_mutex_unlock();
+
+	if (e != OT_ERROR_NONE) {
+		st.tx_errors++;
+		LOG_WRN("POST/GET %s nicht gesendet (%d)", path, e);
+		return -EIO;
+	}
+	if (k_sem_take(&resp_sem, K_MSEC(EXCHANGE_MS)) != 0 || resp.err != OT_ERROR_NONE) {
+		(void)atomic_inc(&gen);
+		st.tx_timeout++;
+		return -ETIMEDOUT;
+	}
+	st.last_ack_us = diag_now_us();
+	return 0;
+}
+
+static enum net_result code_result(void)
+{
+	unsigned int class = (unsigned int)resp.code >> 5;
+
+	return class == 2u ? NET_OK : class == 4u ? NET_REJECTED : NET_LATER;
+}
+
+static enum net_result post(const char *path, const uint8_t *payload, int len, struct nilm_ack *ack)
+{
+	enum net_result r;
+	int err;
+
+	if (len < 0) {
+		LOG_ERR("%s: Paket nicht kodierbar (%d)", path, len);
+		return NET_REJECTED;
+	}
+	err = exchange(OT_COAP_CODE_POST, path, NULL, payload, (uint16_t)len);
+	if (err) {
+		return err == -EIO ? NET_LATER : NET_NO_ANSWER;
+	}
+	r = code_result();
+	if (r == NET_OK && nilm_ack_decode(resp.buf, resp.len, ack) != NILM_PROTO_OK) {
+		r = NET_LATER;
+	}
+	if (r != NET_OK) {
+		st.tx_rejected++;
+		LOG_WRN("%s: Antwort %u.%02u", path, (unsigned int)resp.code >> 5,
+			(unsigned int)resp.code & 0x1Fu);
+		return r;
+	}
+	st.tx_ok++;
+	if (ack->flags & NILM_ACK_STATUS_REQUEST) {
+		plan.want_status = true;
+	}
+	if (ack->flags & NILM_ACK_SYNC_NOW) {
+		plan.want_sync = true;
+	}
+	return r;
+}
+
+/* ------------------------------------------------------------ Datenarten */
+static uint8_t tx[NILM_MAX_PAYLOAD];
+static uint32_t cur_seq;         /* letzte Nummer der Nachricht in Arbeit */
+static uint32_t raw_id;          /* Fenster in Arbeit */
+static uint16_t raw_offset;
+static uint16_t cfg_ver_refused; /* Stand, den diese Firmware nicht annehmen kann */
+
+static void check_cfg_ver(const struct nilm_ack *ack)
+{
+	if (ack->cfg_ver != 0u && ack->cfg_ver != cfg.cfg_ver && ack->cfg_ver != cfg_ver_refused) {
+		plan.want_config = true;
+	}
+}
+
+static enum net_result send_status(uint8_t kind)
+{
+	static struct nilm_status m;
+	static bool open; /* m ist noch unbeantwortet */
+	struct nilm_ack ack;
+	enum net_result r;
+
+	/* unverändert wiederholen, sonst zählt der Pi die alte Nummer als Lücke */
+	if (!open || m.kind != kind) {
+		status_fill(&m, kind);
+	}
+	r = post("s", tx, nilm_status_encode(&m, tx, sizeof(tx)), &ack);
+	open = r == NET_NO_ANSWER || r == NET_LATER;
+	if (r == NET_OK) {
+		plan.want_status = false; /* die Anforderung ist mit dieser Meldung erfüllt */
+		check_cfg_ver(&ack);
+	}
+	return r;
+}
+
+/*
+ * Quittung in den Speicher übernehmen. Der Pi quittiert die letzte Nummer
+ * des Pakets; weniger heißt, er hat nicht alles gespeichert.
+ */
+static enum net_result settle(enum store_kind kind, const struct nilm_ack *ack)
+{
+	check_cfg_ver(ack);
+	if (ack->ack_seq != cur_seq) {
+		LOG_WRN("Quittung %u statt %u", ack->ack_seq, cur_seq);
+		return NET_LATER;
+	}
+	store_ack(kind, cur_seq);
+	return NET_OK;
+}
+
+static enum net_result send_events(void)
+{
+	static struct nilm_events m;
+	struct nilm_ack ack;
+	enum net_result r;
+
+	if (store_events_peek(&m, net_plan_ev_max(cfg.op.max_payload)) != 0) {
+		return store_pending(STORE_EV) ? NET_LATER : NET_OK;
+	}
+	m.unit_id = cfg.unit.unit_id;
+	cur_seq = m.first_seq + m.count - 1u;
+	r = post("e", tx, nilm_events_encode(&m, tx, sizeof(tx)), &ack);
+	return r == NET_OK ? settle(STORE_EV, &ack) : r;
+}
+
+static enum net_result send_rms(void)
+{
+	static struct nilm_rms m;
+	struct nilm_ack ack;
+	enum net_result r;
+
+	if (store_rms_peek(&m) != 0) {
+		return store_pending(STORE_RMS) ? NET_LATER : NET_OK;
+	}
+	m.unit_id = cfg.unit.unit_id;
+	cur_seq = m.seq;
+	r = post("r", tx, nilm_rms_encode(&m, tx, sizeof(tx)), &ack);
+	return r == NET_OK ? settle(STORE_RMS, &ack) : r;
+}
+
+static enum net_result send_raw(void)
+{
+	static struct nilm_raw m;
+	struct store_raw_info w;
+	struct nilm_ack ack;
+	enum net_result r;
+
+	if (store_raw_peek(&w) != 0) {
+		return store_pending(STORE_RAW) ? NET_LATER : NET_OK;
+	}
+	if (w.raw_id != raw_id) {
+		raw_id = w.raw_id;
+		raw_offset = 0;
+	}
+	cur_seq = w.raw_id;
+	m = (struct nilm_raw){
+		.unit_id = cfg.unit.unit_id, .boot_id = w.boot_id, .raw_id = w.raw_id, .ch = w.ch,
+		.fmt = NILM_RAW_FMT_INT24, .n_samples = w.n_samples, .t_first_us = w.t_first_us,
+		.lsb_na = w.lsb_na, .offset = raw_offset,
+		.count = MIN(net_plan_raw_max(cfg.op.max_payload), w.n_samples - raw_offset),
+	};
+	if (store_raw_read(raw_id, raw_offset, m.count, m.samples) != 0) {
+		return NET_LATER;
+	}
+	r = post("w", tx, nilm_raw_encode(&m, tx, sizeof(tx)), &ack);
+	if (r != NET_OK) {
+		return r;
+	}
+	if (ack.ack_seq == raw_id) {
+		return settle(STORE_RAW, &ack);
+	}
+	check_cfg_ver(&ack);
+	/* Pi sagt, wo es weitergeht (FORMAT.md 5) */
+	if (!ack.has_next_offset || ack.next_offset >= w.n_samples ||
+	    ack.next_offset == raw_offset) {
+		return NET_LATER;
+	}
+	raw_offset = ack.next_offset;
+	return NET_OK;
+}
+
+static enum net_result fetch_config(void)
+{
+	static struct nilm_cfg m;
+	const char *why = NULL;
+	char query[24];
+	int err;
+
+	(void)snprintf(query, sizeof(query), "u=%u&v=%u", cfg.unit.unit_id, cfg.cfg_ver);
+	err = exchange(OT_COAP_CODE_GET, "c", query, NULL, 0);
+	if (err) {
+		return err == -EIO ? NET_LATER : NET_NO_ANSWER;
+	}
+	if (resp.code != OT_COAP_CODE_CONTENT) {
+		/* 2.03 aktuell, 4.04 nichts hinterlegt: nichts zu tun */
+		return ((unsigned int)resp.code >> 5) == 5u ? NET_LATER : NET_OK;
+	}
+	err = nilm_cfg_decode(resp.buf, resp.len, &m);
+	if (err != NILM_PROTO_OK) {
+		LOG_ERR("Konfiguration unlesbar (%d)", err);
+		return NET_REJECTED;
+	}
+	err = cfg_apply_remote(&m, &why);
+	if (err == -EINVAL) {
+		LOG_ERR("Konfiguration %u abgelehnt: %s", m.cfg_ver, why);
+		cfg_ver_refused = m.cfg_ver;
+		return NET_OK;
+	}
+	LOG_INF("Konfiguration %u übernommen", m.cfg_ver);
+	return NET_OK;
+}
+
+/* ------------------------------------------------------------ Zeitabgleich */
+static bool sync_send(bool followup)
+{
+	otMessageInfo mi = { .mPeerPort = TSYNC_PORT };
+	uint8_t buf[NILM_SYNC_REQ_LEN];
+	otError e = OT_ERROR_NO_BUFS;
+	otMessage *m;
+	int n;
+
+	openthread_mutex_lock();
+	m = server_addr(&mi.mPeerAddr) ? otUdpNewMessage(ot, NULL) : NULL;
+	/* t1 so spät wie möglich, nach dem Warten auf die Sperre */
+	n = followup ? tsync_followup(&ts, buf, sizeof(buf))
+		     : tsync_request(&ts, diag_now_us(), buf, sizeof(buf));
+	if (m != NULL) {
+		e = n > 0 ? otMessageAppend(m, buf, (uint16_t)n) : OT_ERROR_INVALID_ARGS;
+		if (e == OT_ERROR_NONE) {
+			e = otUdpSend(ot, &sync_sock, m, &mi);
+		}
+		if (e != OT_ERROR_NONE) {
+			otMessageFree(m);
+		}
+	}
+	openthread_mutex_unlock();
+	return e == OT_ERROR_NONE;
+}
+
+static enum net_result sync_series(void)
+{
+	uint32_t before = ts.answered;
+
+	poll_period(TSYNC_POLL_MS);
+	for (uint32_t i = 0; i < TSYNC_N && atomic_get(&attached); i++) {
+		(void)sync_send(false);
+		k_msleep((int32_t)(TSYNC_GAP_MS + sys_rand32_get() % (TSYNC_JITTER_MS + 1u)));
+	}
+	if (ts.answered == before) {
+		return NET_NO_ANSWER;
+	}
+	(void)sync_send(true);
+	return NET_OK;
+}
+
+/* ------------------------------------------------------------ Ablauf */
+static void reload_cfg(void)
+{
+	if (cfg_seen == cfg_gen()) {
+		return;
+	}
+	cfg_seen = cfg_gen();
+	cfg_get(&cfg);
+	pcfg = (struct net_plan_cfg){
+		.bundle_ms = cfg.op.bundle_ms, .sync_ms = cfg.op.sync_interval_s * 1000u,
+		.status_ms = cfg.op.status_interval_s * 1000u, .max_payload = cfg.op.max_payload,
+	};
+	if (st.state == NET_ST_RUN) {
+		/* Kalibrierwerte stehen nur im Hello; der Pi braucht sie zu den neuen Daten */
+		st.state = NET_ST_HELLO;
+	}
+}
+
+/* Watchdog füttern, auch wenn lange nichts zu tun ist */
+static void wait_wake(uint32_t ms)
+{
+	int64_t end = k_uptime_get() + ms;
+
+	for (;;) {
+		int64_t left = end - k_uptime_get();
+
+		diag_alive(DIAG_WDT_NET);
+		if (left <= 0 || k_sem_take(&wake, K_MSEC(MIN(left, WDT_FEED_MS))) == 0) {
+			return;
+		}
+	}
+}
+
+static bool start_thread_stack(void)
+{
+	bool ok;
+
+	openthread_mutex_lock();
+	ok = otDatasetIsCommissioned(ot);
+	openthread_mutex_unlock();
+	/* ohne Datensatz im Flash gilt der aus secrets.conf, sofern gesetzt (E14) */
+	ok = ok || sizeof(CONFIG_OPENTHREAD_NETWORKKEY) > 1u;
+	if (!ok || cfg.unit.unit_id == 0u) {
+		return false;
+	}
+	/* setzt Link-Modus, Datensatz und schaltet IPv6 und Thread ein */
+	if (openthread_run() != 0) {
+		return false;
+	}
+	openthread_mutex_lock();
+	(void)otPlatRadioSetTransmitPower(ot, CONFIG_NILM_NET_TX_POWER_DBM);
+	(void)otLinkSetPollPeriod(ot, cfg.op.poll_idle_ms);
+	openthread_mutex_unlock();
+	return true;
+}
+
+static void detached_loop(void)
+{
+	uint32_t attempt = 0;
+
+	st.state = NET_ST_DETACHED;
+	while (!atomic_get(&attached) && atomic_get(&radio_on)) {
+		wait_wake(net_plan_backoff_ms(attempt));
+		if (!atomic_get(&attached) && atomic_get(&radio_on)) {
+			attempt++;
+			openthread_mutex_lock();
+			(void)otThreadBecomeChild(ot); /* BUSY, wenn OpenThread schon dabei ist */
+			openthread_mutex_unlock();
+		}
+	}
+}
+
+static enum net_result run_action(enum net_action a)
+{
+	switch (a) {
+	case NET_STATUS:
+		return send_status(NILM_ST_REGULAR);
+	case NET_CONFIG:
+		return fetch_config();
+	case NET_EVENTS:
+		return send_events();
+	case NET_SYNC:
+		return sync_series();
+	case NET_RMS:
+		return send_rms();
+	default:
+		return send_raw();
+	}
+}
+
+static void drop_message(enum net_action a)
+{
+	st.tx_dropped++;
+	LOG_ERR("Nachricht (Art %d, bis Nummer %u) dreimal abgelehnt, verworfen", a, cur_seq);
+	if (a == NET_EVENTS) {
+		store_ack(STORE_EV, cur_seq);
+	} else if (a == NET_RMS) {
+		store_ack(STORE_RMS, cur_seq);
+	} else if (a == NET_RAW) {
+		store_ack(STORE_RAW, cur_seq);
+	}
+}
+
+static void connected_step(void)
+{
+	enum net_action a;
+	enum net_result r;
+	uint32_t wait_ms;
+
+	reload_cfg();
+	switch (st.state) {
+	case NET_ST_DETACHED:
+		st.state = NET_ST_HELLO;
+		__fallthrough;
+	case NET_ST_HELLO:
+		r = send_status(NILM_ST_HELLO);
+		if (r == NET_OK) {
+			LOG_INF("bei der Zentrale angemeldet");
+			st.state = NET_ST_TIME;
+			(void)net_plan_done(&plan, &pcfg, NET_STATUS, NET_OK, k_uptime_get());
+		} else if (r != NET_NO_ANSWER) {
+			poll_period(cfg.op.poll_idle_ms);
+			wait_wake(NET_LATER_MS);
+		}
+		return;
+	case NET_ST_TIME:
+		/* auch ohne Antwort weiter: die Daten warten nicht auf die Uhr */
+		r = sync_series();
+		(void)net_plan_done(&plan, &pcfg, NET_SYNC, r, k_uptime_get());
+		st.state = NET_ST_RUN;
+		return;
+	default:
+		break;
+	}
+
+	if (atomic_clear(&req_status)) {
+		plan.want_status = true;
+		plan.want_send = true;
+	}
+	if (atomic_clear(&req_sync)) {
+		plan.want_sync = true;
+	}
+	plan.pending_ev = store_pending(STORE_EV);
+	plan.pending_rms = store_pending(STORE_RMS);
+	plan.pending_raw = store_pending(STORE_RAW);
+	a = net_plan_next(&plan, &pcfg, k_uptime_get(), &wait_ms);
+	if (a == NET_WAIT) {
+		poll_period(cfg.op.poll_idle_ms);
+		wait_wake(wait_ms);
+		return;
+	}
+	r = run_action(a);
+	if (net_plan_done(&plan, &pcfg, a, r, k_uptime_get())) {
+		drop_message(a);
+	}
+}
+
+static void net_thread(void *p1, void *p2, void *p3)
+{
+	ARG_UNUSED(p1);
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+	for (;;) {
+		diag_alive(DIAG_WDT_NET);
+		if (!atomic_get(&radio_on)) {
+			if (st.state != NET_ST_OFF) {
+				openthread_mutex_lock();
+				(void)otThreadSetEnabled(ot, false);
+				openthread_mutex_unlock();
+				st.state = NET_ST_OFF;
+			}
+			k_sem_give(&radio_off_sem);
+			wait_wake(WDT_FEED_MS);
+			continue;
+		}
+		if (st.state == NET_ST_OFF) {
+			reload_cfg();
+			if (!start_thread_stack()) {
+				atomic_clear(&provisioned);
+				wait_wake(WDT_FEED_MS); /* Shell setzt vielleicht gerade Datensatz oder Kennung */
+				continue;
+			}
+			atomic_set(&provisioned, 1);
+			openthread_mutex_lock();
+			ts.unit_id = cfg.unit.unit_id;
+			openthread_mutex_unlock();
+			st.state = NET_ST_DETACHED;
+		}
+		if (!atomic_get(&attached)) {
+			detached_loop();
+			continue;
+		}
+		connected_step();
+	}
+}
+
+int net_start(void)
+{
+	otSockAddr local = { .mPort = 0 };
+	k_tid_t tid;
+	otError e;
+
+	cfg_get(&cfg);
+	tsync_init(&ts, cfg.unit.unit_id, store_boot_id());
+	net_plan_init(&plan, k_uptime_get());
+	atomic_set(&radio_on, 1);
+	ot = openthread_get_default_instance();
+	if (ot == NULL) {
+		return -ENODEV;
+	}
+	openthread_mutex_lock();
+	e = otCoapStart(ot, COAP_PORT);
+	if (e == OT_ERROR_NONE) {
+		e = otUdpOpen(ot, &sync_sock, on_sync, NULL);
+	}
+	if (e == OT_ERROR_NONE) {
+		e = otUdpBind(ot, &sync_sock, &local, OT_NETIF_THREAD);
+	}
+	openthread_mutex_unlock();
+	if (e != OT_ERROR_NONE) {
+		LOG_ERR("CoAP/UDP nicht gestartet (%d)", e);
+		return -EIO;
+	}
+	(void)openthread_state_changed_callback_register(&state_cb);
+	atomic_set(&provisioned, otDatasetIsCommissioned(ot) || sizeof(CONFIG_OPENTHREAD_NETWORKKEY) > 1u);
+	tid = k_thread_create(&net_tcb, net_stack, K_THREAD_STACK_SIZEOF(net_stack), net_thread, NULL,
+			      NULL, NULL, NET_PRIORITY, 0, K_NO_WAIT);
+	(void)k_thread_name_set(tid, "net");
+	return 0;
+}
+
+bool net_provisioned(void)
+{
+	return atomic_get(&provisioned) != 0;
+}
+
+void net_kick(void)
+{
+	k_sem_give(&wake);
+}
+
+void net_send_now(bool with_sync)
+{
+	atomic_set(&req_status, 1);
+	if (with_sync) {
+		atomic_set(&req_sync, 1);
+	}
+	k_sem_give(&wake);
+}
+
+void net_radio(bool on, uint32_t timeout_ms)
+{
+	if (on) {
+		atomic_set(&radio_on, 1);
+		k_sem_give(&wake);
+		return;
+	}
+	if (st.state == NET_ST_RUN) {
+		uint32_t ok = st.tx_ok;
+		int64_t end = k_uptime_get() + timeout_ms;
+
+		net_send_now(false);
+		while (st.tx_ok == ok && k_uptime_get() < end) {
+			k_msleep(100);
+		}
+	}
+	k_sem_reset(&radio_off_sem);
+	atomic_clear(&radio_on);
+	k_sem_give(&wake);
+	(void)k_sem_take(&radio_off_sem, K_MSEC(EXCHANGE_MS + 1000u));
+}
+
+void net_info_get(struct net_info *info)
+{
+	otRouterInfo parent;
+	uint64_t now = diag_now_us();
+
+	*info = (struct net_info){
+		.state = st.state, .rloc16 = 0xFFFE, .parent_rloc16 = 0xFFFE, .rssi_dbm = 127,
+		.tx_ok = st.tx_ok, .tx_timeout = st.tx_timeout, .tx_rejected = st.tx_rejected,
+		.tx_dropped = st.tx_dropped, .tx_errors = st.tx_errors, .detaches = st.detaches,
+		.last_ack_us = st.last_ack_us,
+	};
+	if (ot == NULL) {
+		return;
+	}
+	openthread_mutex_lock();
+	info->mac_retry = otLinkGetCounters(ot)->mTxRetry;
+	info->cca_fail = otLinkGetCounters(ot)->mTxErrCca;
+	info->rloc16 = otThreadGetRloc16(ot);
+	info->last_sync_us = ts.last_ok_us;
+	info->sync_sent = ts.sent;
+	info->sync_answered = ts.answered;
+	info->utc_ns = utc_ref_us ? utc_ref_ns + (now - utc_ref_us) * 1000u : 0u;
+	if (atomic_get(&attached) && otThreadGetParentInfo(ot, &parent) == OT_ERROR_NONE) {
+		info->parent_rloc16 = parent.mRloc16;
+		(void)otThreadGetParentAverageRssi(ot, &info->rssi_dbm);
+	}
+	openthread_mutex_unlock();
+}

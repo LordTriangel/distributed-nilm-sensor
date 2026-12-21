@@ -1,0 +1,52 @@
+/*
+ * Entscheidungen von pwr ohne Zephyr (Softwareplan 4.9): Betriebszustand,
+ * Ladestand aus der Leerlaufspannung, Statusflags.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+#ifndef NILM_PWR_CORE_H
+#define NILM_PWR_CORE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* Werte wie das Feld state in FORMAT.md 6 */
+enum pwr_state {
+	PWR_ST_START = 0,
+	PWR_ST_SETUP,       /* INBETRIEBNAHME */
+	PWR_ST_MEASURE,     /* MESSEN */
+	PWR_ST_ANALOG_OFF,  /* ANALOG_AUS */
+	PWR_ST_ADC_FAULT,   /* ADC_FEHLER */
+	PWR_ST_BATT_LOW,    /* AKKU_LEER */
+	PWR_ST_STORAGE,     /* LAGER */
+};
+
+enum pwr_analog {
+	PWR_ANALOG_UNKNOWN = 0,
+	PWR_ANALOG_OK,        /* MESSEN */
+	PWR_ANALOG_OFF,       /* ANALOG_AUS: kein DRDY (nie angelaufen oder ausgefallen) */
+	PWR_ANALOG_FAULT,     /* ADC_FEHLER: DRDY da, aber ID/Register/CRC falsch */
+};
+
+#define PWR_BATT_LOW_MV    3050u
+#define PWR_BATT_OK_MV     3300u
+#define PWR_LTC_CUTOFF_MV  2800u  /* JP13 = 0: LTC3331 trennt bei 2,70 V */
+#define PWR_SOC_UNKNOWN    255u
+
+struct pwr_in {
+	uint16_t vbat_mv;      /* 0 = nicht lesbar */
+	bool vbus;             /* USB steckt */
+	bool provisioned;      /* Thread-Datensatz und unit_id vorhanden */
+	bool analog_was_ok;    /* seit dem Start schon einmal gemessen */
+	enum pwr_analog analog;
+};
+
+enum pwr_state pwr_next_state(enum pwr_state cur, const struct pwr_in *in);
+/* NILM_PWR_* */
+uint8_t pwr_status_flags(const struct pwr_in *in);
+/* Ladestand in %; mit USB unbekannt (Akkuspannung ist dann keine Leerlaufspannung) */
+uint8_t pwr_soc_pct(uint16_t vbat_mv, bool vbus);
+const char *pwr_state_str(enum pwr_state s);
+
+#endif /* NILM_PWR_CORE_H */

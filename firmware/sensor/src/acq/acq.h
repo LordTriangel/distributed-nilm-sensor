@@ -72,6 +72,9 @@ int acq_init(void);
 int acq_start(void);
 void acq_stop(void);
 
+/* PGA-Verstärkung je Kanal für den nächsten acq_start() (aus cfg) */
+void acq_gain_set(const uint8_t gain[ADS_CHANNELS]);
+
 /*
  * Erfassung anhalten und den ADC für Registerzugriffe der Shell sperren.
  * acq_pause() liefert true, wenn die Erfassung lief, und hält die Sperre,
