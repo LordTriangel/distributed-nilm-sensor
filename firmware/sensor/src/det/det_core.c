@@ -1,0 +1,662 @@
+/*
+ * Ereigniserkennung, Rechenkern. Beschreibung in det_core.h; Verfahren und
+ * Begründung der Konstanten in tools/detector/detector_ref.py.
+ *
+ * Zählweise: h = Halbschritt und k = Abtastwert, beide seit der letzten
+ * Lücke (d->base); Zugriff auf die Ringe nur über rms_at(), raw_at().
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+#include <math.h>
+#include <string.h>
+
+#include "acq_time.h"
+#include "det_core.h"
+#include "proto/nilm_proto.h"
+
+#define SETTLE_N           5u
+#define ARM_MAX            5u
+#define START_RUN          4u
+#define SPIKE_FACTOR       3.0f
+#define SIGMA_FACTOR       6.0f
+#define STEP_FRACTION      0.2f
+#define BACKTRACK_FRACTION 0.01f
+#define DISCARD_FACTOR     0.8f
+#define OFFSET_TAU_S       30.0f
+#define SLOW_N             100u
+#define SLOW_SETTLE_N      50u
+#define FULL_SCALE         ((1 << 23) - 1)
+#define SQRT2F             1.41421356f
+
+static inline uint32_t n_block(const struct det_core *d)
+{
+	return 2u * d->r.n_half;
+}
+
+static inline uint32_t ring_len(const struct det_core *d)
+{
+	return DET_RING_HALVES * d->r.n_half;
+}
+
+static inline int32_t raw_at(const struct det_core *d, const struct det_chan *c, uint32_t k)
+{
+	return c->ring[(d->base + k) % ring_len(d)];
+}
+
+static inline float rms_at(const struct det_chan *c, uint32_t h)
+{
+	return c->rms[h % DET_HIST];
+}
+
+static float rms_mean(const struct det_chan *c, uint32_t from, uint32_t n)
+{
+	float s = 0.0f;
+
+	for (uint32_t i = 0; i < n; i++) {
+		s += rms_at(c, from + i);
+	}
+	return s / (float)n;
+}
+
+static float threshold(const struct det_core *d, uint32_t ch, float a, float b)
+{
+	return fmaxf(d->p.ch[ch].thr_abs_ma, d->p.ch[ch].thr_rel * fmaxf(a, b));
+}
+
+/* Einheitenzeit des Abtastwerts k seit der letzten Lücke */
+static uint64_t time_of(const struct det_core *d, uint32_t k)
+{
+	uint32_t b = k / n_block(d);
+
+	return acq_sample_time_us(d->anchor[b % DET_ANCHORS].prev_us,
+				  d->anchor[b % DET_ANCHORS].cur_us, k % n_block(d), n_block(d),
+				  d->r.filter_delay_us);
+}
+
+/* ------------------------------------------------------------ Rohdatenfenster */
+static void slot_put(struct det_slot *s, int32_t v)
+{
+	uint8_t *p = &s->data[3u * s->n++];
+
+	p[0] = (uint8_t)((uint32_t)v & 0xFFu);
+	p[1] = (uint8_t)(((uint32_t)v >> 8) & 0xFFu);
+	p[2] = (uint8_t)(((uint32_t)v >> 16) & 0xFFu);
+	if (s->n == s->n_target) {
+		s->state = DET_SLOT_FULL;
+	}
+}
+
+static struct det_slot *slot_open(struct det_core *d, uint32_t ch, uint32_t k_start, uint32_t k_end)
+{
+	struct det_chan *c = &d->ch[ch];
+	/* Stunde nach Abtastwerten: 3600 s ohne eigene Uhr im Rechenkern */
+	uint32_t hour = d->total / ((uint32_t)d->r.n_rms_1s * 3600u);
+	uint32_t oldest = k_end > ring_len(d) ? k_end - ring_len(d) : 0u;
+	uint32_t first = k_start > d->p.raw_pre ? k_start - d->p.raw_pre : 0u;
+
+	if (!d->p.ch[ch].raw_enabled || d->p.raw_max_per_hour == 0u) {
+		return NULL;
+	}
+	if (hour != d->raw_hour) {
+		d->raw_hour = hour;
+		d->raw_in_hour = 0;
+	}
+	if (d->raw_in_hour >= d->p.raw_max_per_hour) {
+		d->stats.quota++;
+		return NULL;
+	}
+	if (first < oldest) {
+		first = oldest;
+	}
+	for (uint32_t i = 0; i < DET_SLOTS; i++) {
+		struct det_slot *s = &d->slots[i];
+
+		if (s->state != DET_SLOT_FREE) {
+			continue;
+		}
+		d->raw_in_hour++;
+		s->ch = (uint8_t)ch;
+		s->n = 0;
+		/* langsamer Übergang: Beginn liegt vor dem Ring, dann ab dem ältesten Wert */
+		s->n_target = first < k_start ? (uint16_t)(k_start - first + d->p.raw_post)
+					      : (uint16_t)(d->p.raw_pre + d->p.raw_post);
+		s->has_event = false;
+		s->first = d->base + first;
+		s->t_first_us = time_of(d, first);
+		s->lsb_na = d->p.ch[ch].lsb_ma * 1e6f;
+		s->state = DET_SLOT_FILLING;
+		for (uint32_t k = first; k < k_end && s->state == DET_SLOT_FILLING; k++) {
+			slot_put(s, raw_at(d, c, k));
+		}
+		return s;
+	}
+	d->stats.no_slot++;
+	return NULL;
+}
+
+static void hand_over(struct det_core *d, struct det_slot *s)
+{
+	s->has_event = false;
+	s->state = DET_SLOT_HANDED;
+	s->ev.flags |= NILM_EVF_RAW;
+	d->stats.events++;
+	d->ops.event(d->ops.user, &s->ev, s);
+}
+
+/* neue Abtastwerte in die offenen Fenster des Kanals; fertige mit Event abgeben */
+static void slots_feed(struct det_core *d, uint32_t ch, uint32_t k_from, uint32_t k_end)
+{
+	for (uint32_t i = 0; i < DET_SLOTS; i++) {
+		struct det_slot *s = &d->slots[i];
+
+		if (s->ch != ch || (s->state != DET_SLOT_FILLING && s->state != DET_SLOT_FULL)) {
+			continue;
+		}
+		for (uint32_t k = k_from; k < k_end && s->state == DET_SLOT_FILLING; k++) {
+			slot_put(s, raw_at(d, &d->ch[ch], k));
+		}
+		if (s->state == DET_SLOT_FULL && s->has_event) {
+			hand_over(d, s);
+		}
+	}
+}
+
+/* ------------------------------------------------------------ Übergang */
+static void track(struct det_core *d, uint32_t ch, uint32_t k_from, uint32_t k_end)
+{
+	struct det_chan *c = &d->ch[ch];
+	float peak = 0.0f;
+
+	if (k_end > ring_len(d) && k_from < k_end - ring_len(d)) {
+		k_from = k_end - ring_len(d);
+	}
+	for (uint32_t k = k_from; k < k_end; k++) {
+		int32_t v = raw_at(d, c, k);
+
+		peak = fmaxf(peak, fabsf((float)v - c->offset));
+		if (v >= FULL_SCALE || v <= -FULL_SCALE) {
+			c->flags |= NILM_EVF_OVERRANGE;
+		}
+		if (d->bad[(d->base + k) % ring_len(d)]) {
+			c->flags |= NILM_EVF_CRC;
+		}
+	}
+	c->i_peak = fmaxf(c->i_peak, peak * d->p.ch[ch].lsb_ma);
+}
+
+static void finish(struct det_core *d, uint32_t ch, uint32_t h, uint8_t flags, bool timeout)
+{
+	struct det_chan *c = &d->ch[ch];
+	uint32_t n = c->slow ? SLOW_SETTLE_N : SETTLE_N;
+	uint32_t m = h + 1u < SETTLE_N ? h + 1u : SETTLE_N;
+	float i_post = rms_mean(c, h + 1u - m, m);
+	struct det_slot *s = c->slot;
+	struct det_event ev;
+
+	c->trans = false;
+	c->slot = NULL;
+	c->quiet_from = timeout ? h + 1u : h + 1u - n;
+	if (fabsf(i_post - c->i_pre) < DISCARD_FACTOR * threshold(d, ch, c->i_pre, i_post)) {
+		d->stats.discarded++;
+		if (s != NULL) {
+			s->state = DET_SLOT_FREE;
+		}
+		return;
+	}
+	ev.start = d->base + c->start_k;
+	ev.t_start_us = c->t_start_us;
+	ev.dur_ms = DET_DUR_TIMEOUT;
+	if (!timeout) {
+		uint32_t end = (h - n) * d->r.n_half;
+		uint64_t len = end > c->start_k ? end - c->start_k : 0u;
+
+		ev.dur_ms = (uint16_t)((len * 1000000u + d->r.fdata_mhz / 2u) / d->r.fdata_mhz);
+	}
+	ev.ch = (uint8_t)ch;
+	ev.kind = i_post > c->i_pre ? NILM_EV_RISING : NILM_EV_FALLING;
+	ev.flags = c->flags | flags;
+	ev.i_pre_ma = c->i_pre;
+	ev.i_post_ma = i_post;
+	ev.i_os_ma = fmaxf(c->i_os, i_post);
+	ev.i_peak_ma = c->i_peak;
+	if (s == NULL) {
+		d->stats.events++;
+		d->ops.event(d->ops.user, &ev, NULL);
+		return;
+	}
+	s->ev = ev;
+	s->has_event = true;
+	if (s->state == DET_SLOT_FULL) {
+		hand_over(d, s);
+	}
+}
+
+/* DSC am Halbschritt h; false ohne vollständige ruhige Vorgeschichte */
+static bool dsc(const struct det_core *d, uint32_t ch, uint32_t h, float *diff, float *pre, float *thr)
+{
+	const struct det_chan *c = &d->ch[ch];
+	uint32_t w = d->p.w, span = 2u * w + d->p.g - 1u;
+	float post;
+
+	if (h < span || h - span < c->quiet_from) {
+		return false;
+	}
+	*pre = rms_mean(c, h - span, w);
+	post = rms_mean(c, h + 1u - w, w);
+	*diff = post - *pre;
+	*thr = threshold(d, ch, *pre, post);
+	return true;
+}
+
+static void transition(struct det_core *d, uint32_t ch, uint32_t h)
+{
+	struct det_chan *c = &d->ch[ch];
+	uint32_t n = c->slow ? SLOW_SETTLE_N : SETTLE_N;
+	float diff, pre, thr;
+
+	c->i_os = fmaxf(c->i_os, rms_at(c, h));
+	if (dsc(d, ch, h, &diff, &pre, &thr)) {
+		bool above = fabsf(diff) > thr && (diff > 0.0f) == (c->best > 0.0f);
+
+		if (above && !c->above) {
+			c->flags |= NILM_EVF_MERGED;
+		}
+		c->above = above;
+	}
+	if (h > n + c->start_h) {
+		float lo = rms_at(c, h), hi = lo;
+
+		for (uint32_t i = 1; i < n; i++) {
+			lo = fminf(lo, rms_at(c, h - i));
+			hi = fmaxf(hi, rms_at(c, h - i));
+		}
+		if (hi - lo < fmaxf(d->p.rest_ma, d->p.rest_rel * rms_mean(c, h + 1u - n, n))) {
+			finish(d, ch, h, 0, false);
+			return;
+		}
+	}
+	if ((uint64_t)(h - c->trig_h) * d->r.n_half * 1000000u >=
+	    (uint64_t)d->p.max_trans_ms * d->r.fdata_mhz) {
+		finish(d, ch, h, NILM_EVF_TIMEOUT, true);
+	}
+}
+
+/* ------------------------------------------------------------ Auslösung */
+/* Beginn im Differenzsignal zur Vorperiode (Plan 4.5 Punkt 5) */
+static bool find_start(const struct det_core *d, const struct det_chan *c, float lsb,
+		       uint32_t lo, uint32_t hi, uint32_t *k_start)
+{
+	uint32_t per = n_block(d), run = 0;
+	float step = fabsf(c->best) * SQRT2F;
+	float sq = 0.0f, sigma, low, thr;
+
+#define E_AT(k) (fabsf((float)(raw_at(d, c, (k)) - raw_at(d, c, (k) - per))) * lsb)
+	for (uint32_t k = lo - per; k < lo; k++) {
+		float e = E_AT(k);
+
+		sq += e * e;
+	}
+	sigma = sqrtf(sq / (float)per);
+	low = fmaxf(SIGMA_FACTOR * sigma, BACKTRACK_FRACTION * step);
+	thr = fmaxf(SIGMA_FACTOR * sigma, STEP_FRACTION * step);
+	for (uint32_t k = lo; k < hi; k++) {
+		float e = E_AT(k);
+
+		run = e > thr ? run + 1u : 0u;
+		if (run == START_RUN || e > SPIKE_FACTOR * thr) {
+			uint32_t i = k - (run - 1u), j = i;
+
+			while (j > lo && i - j <= d->r.n_half / 8u) {
+				j--;
+				if (E_AT(j) > low) {
+					i = j;
+				}
+			}
+			*k_start = i;
+			return true;
+		}
+	}
+#undef E_AT
+	return false;
+}
+
+static void begin(struct det_core *d, uint32_t ch, uint32_t h, uint32_t first_h)
+{
+	struct det_chan *c = &d->ch[ch];
+	uint32_t k_end = (h + 1u) * d->r.n_half;
+
+	c->armed = false;
+	c->trans = true;
+	c->trig_h = h;
+	c->t_start_us = time_of(d, c->start_k); /* die Anker reichen nur gut 1 s zurück */
+	c->above = true;
+	c->i_peak = 0.0f;
+	c->i_os = 0.0f;
+	for (uint32_t i = first_h; i <= h; i++) {
+		c->i_os = fmaxf(c->i_os, rms_at(c, i));
+	}
+	track(d, ch, c->start_k, k_end);
+	c->slot = slot_open(d, ch, c->start_k, k_end);
+	transition(d, ch, h);
+}
+
+static void trigger(struct det_core *d, uint32_t ch, uint32_t h)
+{
+	struct det_chan *c = &d->ch[ch];
+	uint32_t lo = (c->arm_h - d->p.w - d->p.g) * d->r.n_half;
+
+	c->slow = false;
+	c->flags = 0;
+	if (!find_start(d, c, d->p.ch[ch].lsb_ma, lo, (h + 1u) * d->r.n_half, &c->start_k)) {
+		c->start_k = c->arm_h * d->r.n_half;
+		c->flags = NILM_EVF_TIME_COARSE;
+	}
+	c->start_h = c->start_k / d->r.n_half;
+	begin(d, ch, h, c->start_h + 1u < h ? c->start_h + 1u : h);
+}
+
+/* Langsamer Vergleich über 1 s für Sanftanläufe, die der DSC nicht sieht */
+static void slow_check(struct det_core *d, uint32_t ch, uint32_t h)
+{
+	struct det_chan *c = &d->ch[ch];
+	uint32_t w = d->p.w, k = h, run = 0, lo;
+	float pre, now, thr;
+
+	if (h + 1u < SLOW_N + w || h + 1u - SLOW_N - w < c->quiet_from) {
+		return;
+	}
+	lo = h + 1u - SLOW_N - w;
+	pre = rms_mean(c, lo, w);
+	now = rms_mean(c, h + 1u - w, w);
+	thr = threshold(d, ch, pre, now);
+	if (fabsf(now - pre) <= thr) {
+		return;
+	}
+	for (uint32_t i = lo + w; i <= h; i++) {
+		run = fabsf(rms_at(c, i) - pre) > thr / 4.0f ? run + 1u : 0u;
+		if (run == w) {
+			k = i + 1u - w;
+			break;
+		}
+	}
+	c->slow = true;
+	c->i_pre = pre;
+	c->best = now - pre;
+	c->flags = NILM_EVF_TIME_COARSE;
+	c->start_h = k;
+	c->start_k = k * d->r.n_half;
+	begin(d, ch, h, k);
+}
+
+/* Pegel vor und nach einer Lücke: Schalten in der Lücke bleibt nicht verborgen */
+static void after_gap(struct det_core *d, uint32_t ch, uint32_t h)
+{
+	struct det_chan *c = &d->ch[ch];
+	float before = c->gap_level, now = rms_mean(c, h + 1u - d->p.w, d->p.w);
+
+	c->has_gap_level = false;
+	if (fabsf(now - before) > threshold(d, ch, before, now)) {
+		struct det_event ev = {
+			.t_start_us = d->gap_t_us,
+			.start = d->gap_start,
+			.ch = (uint8_t)ch,
+			.kind = now > before ? NILM_EV_RISING : NILM_EV_FALLING,
+			.flags = NILM_EVF_GAP | NILM_EVF_TIME_COARSE,
+			.i_pre_ma = before,
+			.i_post_ma = now,
+			.i_os_ma = fmaxf(before, now),
+		};
+
+		d->stats.events++;
+		d->ops.event(d->ops.user, &ev, NULL);
+	}
+}
+
+static void idle(struct det_core *d, uint32_t ch, uint32_t h)
+{
+	struct det_chan *c = &d->ch[ch];
+	float diff, pre, thr;
+
+	if (h < (uint32_t)d->p.w + d->p.g + SETTLE_N) {
+		return; /* Ring reicht noch nicht für die Startsuche */
+	}
+	if (c->has_gap_level) {
+		after_gap(d, ch, h);
+	}
+	if (!dsc(d, ch, h, &diff, &pre, &thr)) {
+		return;
+	}
+	if (!c->armed) {
+		if (fabsf(diff) > thr) {
+			c->armed = true;
+			c->arm_h = h;
+			c->i_pre = pre;
+			c->best = diff;
+		} else {
+			slow_check(d, ch, h);
+		}
+		return;
+	}
+	if (fabsf(diff) > fabsf(c->best) && h - c->arm_h < ARM_MAX) {
+		c->best = diff;
+		return;
+	}
+	trigger(d, ch, h);
+}
+
+/* ------------------------------------------------------------ Schnittstelle */
+void det_params_default(struct det_params *p, float lsb_ma)
+{
+	memset(p, 0, sizeof(*p));
+	p->w = DET_W_DEFAULT;
+	p->g = DET_G_DEFAULT;
+	p->rest_ma = DET_REST_MA_DEFAULT;
+	p->rest_rel = DET_REST_REL_DEFAULT;
+	p->max_trans_ms = DET_MAX_TRANS_DEFAULT;
+	p->raw_pre = 160;
+	p->raw_post = 800;
+	p->raw_max_per_hour = 200;
+	for (uint32_t i = 0; i < DET_CH; i++) {
+		p->ch[i].enabled = true;
+		p->ch[i].raw_enabled = true;
+		p->ch[i].lsb_ma = lsb_ma;
+		p->ch[i].thr_abs_ma = DET_THR_ABS_MA_DEFAULT;
+		p->ch[i].thr_rel = DET_THR_REL_DEFAULT;
+	}
+}
+
+bool det_params_ok(const struct det_params *p)
+{
+	return p->w >= 1u && p->w <= 6u && p->g <= 6u && p->w + p->g <= 8u &&
+	       p->max_trans_ms >= 100u && p->raw_post >= 1u &&
+	       (uint32_t)p->raw_pre + p->raw_post <= DET_RAW_MAX;
+}
+
+static void restart(struct det_core *d)
+{
+	d->base = d->total;
+	d->n1s = 0;
+	for (uint32_t i = 0; i < DET_CH; i++) {
+		struct det_chan *c = &d->ch[i];
+
+		c->sq1s = 0.0f;
+		c->quiet_from = 1;
+		c->armed = false;
+		c->trans = false;
+		c->slot = NULL;
+	}
+}
+
+void det_core_init(struct det_core *d, const struct det_raster *r, const struct det_params *p,
+		   const struct det_ops *ops)
+{
+	memset(d, 0, sizeof(*d));
+	d->r = *r;
+	d->p = *p;
+	d->ops = *ops;
+	restart(d);
+}
+
+void det_core_offset_set(struct det_core *d, uint32_t ch, float lsb)
+{
+	d->ch[ch].offset = lsb;
+	d->ch[ch].has_offset = true;
+}
+
+float det_core_offset_get(const struct det_core *d, uint32_t ch)
+{
+	return d->ch[ch].offset;
+}
+
+bool det_core_params_set(struct det_core *d, const struct det_params *p)
+{
+	if (!det_params_ok(p)) {
+		return false;
+	}
+	d->p = *p;
+	return true;
+}
+
+static uint32_t halves(const struct det_core *d)
+{
+	return (d->total - d->base) / d->r.n_half;
+}
+
+void det_core_gap(struct det_core *d)
+{
+	uint32_t n = halves(d);
+
+	d->stats.gaps++;
+	if (n == 0u) {
+		return;
+	}
+	for (uint32_t i = 0; i < DET_CH; i++) {
+		struct det_chan *c = &d->ch[i];
+
+		if (!d->p.ch[i].enabled) {
+			continue;
+		}
+		if (c->trans) {
+			finish(d, i, n - 1u, NILM_EVF_GAP | NILM_EVF_TIMEOUT, true);
+		}
+		if (!c->has_gap_level && n > d->p.w) {
+			c->gap_level = rms_mean(c, n - d->p.w, d->p.w);
+			c->has_gap_level = true;
+			d->gap_start = d->total;
+			d->gap_t_us = time_of(d, d->total - d->base - 1u);
+		}
+	}
+	/* offene Fenster kürzen: hinter der Lücke gehören die Werte nicht mehr dazu */
+	for (uint32_t i = 0; i < DET_SLOTS; i++) {
+		struct det_slot *s = &d->slots[i];
+
+		if (s->state == DET_SLOT_FILLING && s->has_event) {
+			s->n_target = s->n;
+			hand_over(d, s);
+		}
+	}
+	restart(d);
+}
+
+static void half_step(struct det_core *d, uint32_t ch, uint32_t k0, float *sec)
+{
+	struct det_chan *c = &d->ch[ch];
+	uint32_t nh = d->r.n_half, h = k0 / nh;
+	uint32_t to_sec = d->r.n_rms_1s - d->n1s;
+	float lsb = d->p.ch[ch].lsb_ma, sum = 0.0f, head = 0.0f, msq;
+
+	for (uint32_t i = 0; i < nh; i++) {
+		float v = ((float)raw_at(d, c, k0 + i) - c->offset) * lsb;
+
+		sum += v * v;
+		if (i + 1u == to_sec) { /* die Sekunde endet in diesem Halbschritt */
+			head = sum;
+			sec[ch] = sqrtf((c->sq1s + head) / (float)d->r.n_rms_1s);
+			c->sq1s = 0.0f;
+		}
+	}
+	c->sq1s += sum - head;
+	msq = sum / (float)nh;
+	c->rms[h % DET_HIST] = sqrtf(h ? (msq + c->msq_prev) * 0.5f : msq);
+	c->msq_prev = msq;
+	if (c->trans) {
+		track(d, ch, k0, k0 + nh);
+		transition(d, ch, h);
+	} else {
+		idle(d, ch, h);
+	}
+}
+
+void det_core_block(struct det_core *d, const int32_t *x, const uint8_t *bad,
+		    uint64_t prev_us, uint64_t cur_us)
+{
+	uint32_t nb = n_block(d), nh = d->r.n_half, len = ring_len(d);
+	uint32_t k_block = d->total - d->base;
+	float mean[DET_CH];
+
+	d->anchor[(k_block / nb) % DET_ANCHORS].prev_us = prev_us;
+	d->anchor[(k_block / nb) % DET_ANCHORS].cur_us = cur_us;
+
+	for (uint32_t ch = 0; ch < DET_CH; ch++) {
+		struct det_chan *c = &d->ch[ch];
+		int64_t sum = 0;
+
+		if (!d->p.ch[ch].enabled) {
+			continue;
+		}
+		for (uint32_t i = 0; i < nb; i++) {
+			int32_t v = x[i * DET_CH + ch];
+
+			if (bad[i]) { /* Ersatzwert: gleiche Stelle der vorigen Periode */
+				v = k_block >= nb ? raw_at(d, c, k_block + i - nb)
+						  : (int32_t)lrintf(c->offset);
+			}
+			c->ring[(d->total + i) % len] = v;
+			sum += v;
+		}
+		mean[ch] = (float)sum / (float)nb;
+		if (!c->has_offset) {
+			c->offset = mean[ch];
+			c->has_offset = true;
+		}
+	}
+	for (uint32_t i = 0; i < nb; i++) {
+		d->bad[(d->total + i) % len] = bad[i];
+		d->stats.bad_frames += bad[i] ? 1u : 0u;
+	}
+	for (uint32_t half = 0; half < 2u; half++) {
+		uint32_t k0 = k_block + half * nh;
+		uint32_t to_sec = d->r.n_rms_1s - d->n1s;
+		float sec[DET_CH] = { 0 };
+
+		for (uint32_t ch = 0; ch < DET_CH; ch++) {
+			if (d->p.ch[ch].enabled) {
+				/* zuerst: slot_open() kopiert den laufenden Halbschritt selbst */
+				slots_feed(d, ch, k0, k0 + nh);
+				half_step(d, ch, k0, sec);
+			}
+		}
+		d->total += nh;
+		d->n1s += nh;
+		if (to_sec <= nh) {
+			d->n1s = nh - to_sec;
+			d->ops.rms_1s(d->ops.user, time_of(d, k0 + to_sec - 1u), sec);
+		}
+	}
+	for (uint32_t ch = 0; ch < DET_CH; ch++) {
+		struct det_chan *c = &d->ch[ch];
+
+		if (d->p.ch[ch].enabled && !c->trans && !c->armed) {
+			c->offset += (mean[ch] - c->offset) *
+				     ((float)nb * 1000.0f / ((float)d->r.fdata_mhz * OFFSET_TAU_S));
+		}
+	}
+}
+
+float det_core_rms_ma(const struct det_core *d, uint32_t ch)
+{
+	uint32_t n = halves(d);
+
+	return n ? rms_at(&d->ch[ch], n - 1u) : 0.0f;
+}

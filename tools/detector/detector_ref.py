@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""Referenzdetektor: findet Ein- und Ausschaltvorgänge in Mitschnitten (Softwareplan 4.5, AP7).
+
+Derselbe Algorithmus läuft in C auf der Einheit (firmware/sensor/src/det/det_core.c).
+Beide Fassungen sind absichtlich gleich aufgebaut und werden mit denselben
+Signalen gegeneinander geprüft (tests/test_c_vs_ref.py). Wer hier etwas ändert,
+ändert es dort im selben Commit.
+
+Ablauf je Kanal, Raster aus der Datenrate (nie fest 4000/80/40):
+
+1. Offset abziehen (langsames Mittel, eingefroren während eines Übergangs).
+2. Effektivwert über 20 ms in Schritten von 10 ms („Halbschritt“).
+3. Detektor DSC: Mittel von W Effektivwerten nach einer Lücke G minus Mittel
+   von W Werten davor. Über der Schwelle wird bis zum lokalen Maximum gewartet,
+   höchstens ``ARM_MAX`` Halbschritte (langsame Rampen haben kein Maximum).
+4. Startzeitpunkt im Differenzsignal e[k] = x[k] - x[k - Periode] mit lokal
+   geschätzter Rauschstreuung; sonst „Zeit grob“ (10 ms).
+5. Übergang, bis der Effektivwert über 5 Halbschritte ruhig ist (höchstens 5 s).
+6. Langsamer Vergleich über 1 s: Der DSC sieht bei W = 3, G = 2 nur Änderungen
+   innerhalb von 50 ms, ein Sanftanlauf unter ≈ 0,6 A/s bliebe unsichtbar
+   (nur das Ausschalten käme an). Solche Übergänge bekommen „Zeit grob“.
+
+Aufruf mit den Dateien von tools/capture/capture.py::
+
+    python detector_ref.py wasserkocher.csv
+    python detector_ref.py led_lampe.csv --thr-abs-ma 50 --json events.json --plot led.png
+
+SPDX-License-Identifier: MIT
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+import sys
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+F_OVERRANGE, F_CRC, F_MERGED, F_RAW, F_TIME_COARSE, F_GAP, F_TIMEOUT = (1 << i for i in range(7))
+FLAG_NAMES = ("Übersteuerung", "CRC", "zusammengefasst", "Rohdaten", "Zeit grob", "Lücke", "Zeitüberschreitung")
+RISING, FALLING = 1, 2
+
+SETTLE_N = 5            # Halbschritte Ruhe bis zum Ende des Übergangs (Plan 4.5 Punkt 4)
+ARM_MAX = 5             # höchstens so viele Halbschritte auf das lokale Maximum warten
+START_RUN = 4           # so viele Werte hintereinander über der Schwelle (Punkt 5)
+SPIKE_FACTOR = 3.0      # oder ein einzelner Wert weit darüber (Ladestromspitze < 1 ms)
+SIGMA_FACTOR = 6.0
+STEP_FRACTION = 0.2     # Schwelle mindestens 20 % der Sprunghöhe (Spitzenwert)
+BACKTRACK_FRACTION = 0.01
+DISCARD_FACTOR = 0.8    # kleinere bleibende Änderung als 0,8 × Schwelle: verworfen
+OFFSET_TAU_S = 30.0
+FULL_SCALE = (1 << 23) - 1
+DUR_TIMEOUT = 0xFFFF
+RING_HALVES = 20        # Rohdaten-Ring 200 ms
+SLOW_N = 100            # Abstand des langsamen Vergleichs in Halbschritten (1 s)
+SLOW_SETTLE_N = 50      # Ruhe nach einem langsamen Übergang (0,5 s)
+
+
+@dataclass(frozen=True)
+class Raster:
+    """Ganzzahlige Raster wie adc_raster.h."""
+
+    fs_mhz: int = 4_000_000
+
+    @property
+    def fs(self) -> float:
+        return self.fs_mhz / 1000
+
+    @property
+    def n_block(self) -> int:
+        return (self.fs_mhz + 25_000) // 50_000
+
+    @property
+    def n_half(self) -> int:
+        return self.n_block // 2
+
+    @property
+    def n_rms_1s(self) -> int:
+        return (self.fs_mhz + 500) // 1000
+
+
+@dataclass
+class Params:
+    w: int = 3
+    g: int = 2
+    thr_abs_ma: float = 30.0
+    thr_rel: float = 0.03
+    rest_ma: float = 10.0
+    rest_rel: float = 0.01
+    max_trans_ms: int = 5000
+
+    def check(self) -> None:
+        if not (1 <= self.w <= 6 and 0 <= self.g <= 6 and self.w + self.g <= 8):
+            raise ValueError("Fenster W 1–6, Lücke G 0–6, zusammen höchstens 8 Halbschritte (Rohdaten-Ring)")
+
+
+@dataclass
+class Event:
+    start: int              # Index des Abtastwerts, Beginn des Übergangs
+    dur_ms: int
+    kind: int
+    flags: int
+    i_pre_ma: float
+    i_post_ma: float
+    i_os_ma: float
+    i_peak_ma: float
+
+    def flag_text(self) -> str:
+        return ", ".join(n for i, n in enumerate(FLAG_NAMES) if self.flags >> i & 1)
+
+
+@dataclass
+class Result:
+    events: list[Event] = field(default_factory=list)
+    rms_1s_ma: list[float] = field(default_factory=list)
+    discarded: int = 0
+
+
+class Detector:
+    """Ein Kanal, blockweise gefüttert (n_block Werte je Aufruf)."""
+
+    def __init__(self, raster: Raster, lsb_ma: float, params: Params | None = None,
+                 offset: float | None = None) -> None:
+        self.r, self.lsb, self.p = raster, lsb_ma, params or Params()
+        self.p.check()
+        self.offset = offset
+        self.res = Result()
+        self.total = 0                       # Abtastwerte insgesamt
+        self.gap_level: float | None = None
+        self.gap_start = 0
+        self._sq1s, self._n1s = 0.0, 0
+        self._restart()
+
+    # ---------------------------------------------------------------- Zustand
+    def _restart(self) -> None:
+        self.base = self.total               # erster Abtastwert seit der letzten Lücke
+        self.x = np.zeros(0)                 # ab self.x0, Rohwerte
+        self.bad = np.zeros(0, dtype=bool)
+        self.x0 = self.total
+        self.msq: list[float] = []           # Mittel der Quadrate je Halbschritt
+        self.rms: list[float] = []           # rms[h] über die Halbschritte h-1, h
+        self.quiet_from = 1
+        self.armed = False
+        self.trans = False
+
+    def gap(self) -> None:
+        """Erfassungslücke: laufenden Übergang abschließen, danach neu einschwingen."""
+        if self.trans:
+            self._finish(len(self.rms) - 1, F_GAP | F_TIMEOUT, timeout=True)
+        if self.gap_level is None and len(self.rms) > self.p.w:
+            self.gap_level = float(np.mean(self.rms[-self.p.w:]))
+            self.gap_start = self.total
+        self._sq1s, self._n1s = 0.0, 0
+        self._restart()
+
+    # ---------------------------------------------------------------- Eingang
+    def block(self, raw: np.ndarray, valid: np.ndarray | None = None) -> None:
+        r = self.r
+        raw = np.asarray(raw, dtype=float)
+        assert len(raw) == r.n_block
+        bad = np.zeros(len(raw), dtype=bool) if valid is None else ~np.asarray(valid, dtype=bool)
+        if bad.any():                        # Ersatzwert: gleiche Stelle der vorigen Periode
+            prev = self.x[-r.n_block:] if len(self.x) >= r.n_block else np.full(r.n_block, self.offset or 0.0)
+            raw = np.where(bad, prev, raw)
+        if self.offset is None:
+            self.offset = float(raw.mean())
+        self.x = np.concatenate([self.x, raw])
+        self.bad = np.concatenate([self.bad, bad])
+        for h in range(2):
+            seg = raw[h * r.n_half:(h + 1) * r.n_half]
+            self._half(seg)
+        if not (self.trans or self.armed):
+            self.offset += (float(raw.mean()) - self.offset) * (r.n_block / r.fs / OFFSET_TAU_S)
+        keep = RING_HALVES * r.n_half
+        if len(self.x) > keep:
+            cut = len(self.x) - keep
+            self.x, self.bad, self.x0 = self.x[cut:], self.bad[cut:], self.x0 + cut
+
+    def _half(self, seg: np.ndarray) -> None:
+        assert self.offset is not None
+        v = (seg - self.offset) * self.lsb
+        for part in v:                       # Sekundengrenze kann im Halbschritt liegen
+            self._sq1s += part * part
+            self._n1s += 1
+            if self._n1s == self.r.n_rms_1s:
+                self.res.rms_1s_ma.append(math.sqrt(self._sq1s / self._n1s))
+                self._sq1s, self._n1s = 0.0, 0
+        self.total += len(seg)
+        self.msq.append(float(np.mean(v * v)))
+        h = len(self.msq) - 1
+        self.rms.append(math.sqrt((self.msq[h] + self.msq[h - 1]) / 2) if h else math.sqrt(self.msq[0]))
+        if self.trans:
+            self._track(seg)
+            self._transition(h)
+        else:
+            self._idle(h)
+
+    # ---------------------------------------------------------------- Detektor
+    def _dsc(self, h: int) -> tuple[float, float, float] | None:
+        """(d, Mittel davor, Schwelle) am Halbschritt h, None ohne vollständige Vorgeschichte."""
+        w, g = self.p.w, self.p.g
+        lo = h - (2 * w + g - 1)
+        if lo < self.quiet_from:
+            return None
+        pre = float(np.mean(self.rms[lo:lo + w]))
+        post = float(np.mean(self.rms[h - w + 1:h + 1]))
+        return post - pre, pre, self._thr(pre, post)
+
+    def _thr(self, a: float, b: float) -> float:
+        return max(self.p.thr_abs_ma, self.p.thr_rel * max(a, b))
+
+    def _idle(self, h: int) -> None:
+        if h < self.p.w + self.p.g + SETTLE_N:   # Ring reicht noch nicht für die Startsuche
+            return
+        if self.gap_level is not None:
+            self._after_gap(h)
+        d = self._dsc(h)
+        if d is None:
+            return
+        diff, pre, thr = d
+        if not self.armed:
+            if abs(diff) > thr:
+                self.armed, self.arm_h, self.i_pre, self.best = True, h, pre, diff
+            else:
+                self._slow(h)
+            return
+        if abs(diff) > abs(self.best) and h - self.arm_h < ARM_MAX:
+            self.best = diff
+            return
+        self._trigger(h)
+
+    def _after_gap(self, h: int) -> None:
+        """Pegel vor und nach einer Lücke vergleichen: Schalten in der Lücke bleibt nicht verborgen."""
+        before, now = self.gap_level, float(np.mean(self.rms[h - self.p.w + 1:h + 1]))
+        self.gap_level = None
+        assert before is not None
+        if abs(now - before) > self._thr(before, now):
+            self.res.events.append(Event(self.gap_start, 0, RISING if now > before else FALLING,
+                                         F_GAP | F_TIME_COARSE, before, now, max(before, now), 0.0))
+
+    def _slow(self, h: int) -> None:
+        """Mittel über W Werte jetzt gegen das Mittel vor 1 s; Beginn auf 10 ms aus dem Verlauf."""
+        w, lo = self.p.w, h - SLOW_N - self.p.w + 1
+        if lo < self.quiet_from:
+            return
+        pre, now = float(np.mean(self.rms[lo:lo + w])), float(np.mean(self.rms[h - w + 1:h + 1]))
+        thr = self._thr(pre, now)
+        if abs(now - pre) <= thr:
+            return
+        k, run = h, 0
+        for i in range(lo + w, h + 1):
+            run = run + 1 if abs(self.rms[i] - pre) > thr / 4 else 0
+            if run == w:
+                k = i - w + 1
+                break
+        self.trans, self.slow, self.trig_h, self.above = True, True, h, True
+        self.i_pre, self.best = pre, now - pre
+        self.flags = F_TIME_COARSE
+        self.start_h, self.start_k = k, k * self.r.n_half
+        self.i_os = max(self.rms[k:h + 1])
+        self.i_peak = 0.0
+        self._track(self.x[max(0, self.base + self.start_k - self.x0):self.total - self.x0])
+        self._transition(h)
+
+    def _trigger(self, h: int) -> None:
+        r = self.r
+        self.armed, self.trans, self.slow, self.trig_h = False, True, False, h
+        self.flags = 0
+        self.above = True
+        lo = (self.arm_h - self.p.w - self.p.g) * r.n_half
+        k = self._find_start(lo, (h + 1) * r.n_half)
+        if k is None:
+            k = self.arm_h * r.n_half
+            self.flags |= F_TIME_COARSE
+        self.start_k = k                     # relativ zu base
+        self.start_h = k // r.n_half
+        self.i_os = max(self.rms[min(self.start_h + 1, h):h + 1])
+        self.i_peak = 0.0
+        self._track(self.x[self.base + k - self.x0:self.total - self.x0])
+        self._transition(h)
+
+    def _find_start(self, lo: int, hi: int) -> int | None:
+        r = self.r
+        x = self.x * self.lsb
+        o = self.base - self.x0              # Index relativ zu base → Index in x
+        per = r.n_block
+        e = lambda a, b: x[o + a:o + b] - x[o + a - per:o + b - per]  # noqa: E731
+        sigma = math.sqrt(float(np.mean(e(lo - per, lo) ** 2)))
+        step = abs(self.best) * math.sqrt(2)
+        low = max(SIGMA_FACTOR * sigma, BACKTRACK_FRACTION * step)
+        thr = max(SIGMA_FACTOR * sigma, STEP_FRACTION * step)
+        a = np.abs(e(lo, hi))
+        run = 0
+        for i, v in enumerate(a):
+            run = run + 1 if v > thr else 0
+            if run == START_RUN or v > SPIKE_FACTOR * thr:
+                i -= run - 1
+                j = i                          # zurück bis zum Rauschen, über kurze Nulldurchgänge hinweg
+                while j > 0 and i - j <= r.n_half // 8:
+                    j -= 1
+                    if a[j] > low:
+                        i = j
+                return lo + i
+        return None
+
+    def _track(self, seg: np.ndarray) -> None:
+        assert self.offset is not None
+        self.i_peak = max(self.i_peak, float(np.max(np.abs(seg - self.offset))) * self.lsb)
+        if np.max(np.abs(seg)) >= FULL_SCALE:
+            self.flags |= F_OVERRANGE
+        a = (self.total - len(seg)) - self.x0
+        if self.bad[a:a + len(seg)].any():
+            self.flags |= F_CRC
+
+    def _transition(self, h: int) -> None:
+        self.i_os = max(self.i_os, self.rms[h])
+        d = self._dsc(h)
+        if d is not None:
+            above = abs(d[0]) > d[2] and (d[0] > 0) == (self.best > 0)
+            if above and not self.above:
+                self.flags |= F_MERGED
+            self.above = above
+        n = SLOW_SETTLE_N if self.slow else SETTLE_N
+        if h - n > self.start_h:
+            win = self.rms[h - n + 1:h + 1]
+            if max(win) - min(win) < max(self.p.rest_ma, self.p.rest_rel * float(np.mean(win))):
+                self._finish(h, 0)
+                return
+        if (h - self.trig_h) * self.r.n_half * 1000 >= self.p.max_trans_ms * self.r.fs:
+            self._finish(h, F_TIMEOUT, timeout=True)
+
+    def _finish(self, h: int, flags: int, timeout: bool = False) -> None:
+        n = SLOW_SETTLE_N if self.slow else SETTLE_N
+        i_post = float(np.mean(self.rms[max(0, h - SETTLE_N + 1):h + 1]))
+        self.trans = False
+        self.quiet_from = h + 1 if timeout else h - n + 1
+        if abs(i_post - self.i_pre) < DISCARD_FACTOR * self._thr(self.i_pre, i_post):
+            self.res.discarded += 1
+            return
+        end = (h - n) * self.r.n_half
+        dur = DUR_TIMEOUT if timeout else int(max(0, end - self.start_k) * 1000 / self.r.fs + 0.5)
+        self.res.events.append(Event(self.base + self.start_k, dur, RISING if i_post > self.i_pre else FALLING,
+                                     self.flags | flags, self.i_pre, i_post, max(self.i_os, i_post), self.i_peak))
+
+
+def run(raw: np.ndarray, raster: Raster, lsb_ma: float, params: Params | None = None,
+        offset: float | None = None) -> Result:
+    """Ganzer Mitschnitt eines Kanals; ein unvollständiger letzter Block entfällt."""
+    det = Detector(raster, lsb_ma, params, offset)
+    for i in range(0, len(raw) - raster.n_block + 1, raster.n_block):
+        det.block(raw[i:i + raster.n_block])
+    return det.res
+
+
+# ---------------------------------------------------------------- Mitschnitte
+def load_capture(csv_path: Path) -> tuple[dict[str, np.ndarray], Raster, np.ndarray]:
+    """CSV und JSON von capture.py: Ströme je Kanal in mA, Raster aus der gemessenen DRDY-Periode."""
+    header = json.loads(csv_path.with_suffix(".json").read_text(encoding="utf-8"))["header"]
+    with csv_path.open(encoding="utf-8") as fh:
+        names = next(csv.reader(fh, delimiter=";"))
+        data = np.loadtxt(fh, delimiter=";", ndmin=2)
+    raster = Raster(round(1e12 / header["period_ns"]))
+    return {n.removesuffix("_A"): data[:, i] * 1000 for i, n in enumerate(names) if i}, raster, data[:, 0]
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("csv", type=Path, help="CSV von capture.py, die JSON-Datei liegt daneben")
+    for name, val in asdict(Params()).items():
+        ap.add_argument("--" + name.replace("_", "-"), type=type(val), default=val)
+    ap.add_argument("--json", type=Path, help="Events zusätzlich als JSON schreiben")
+    ap.add_argument("--plot", type=Path, help="Bild mit Effektivwert und Events (braucht matplotlib)")
+    args = ap.parse_args(argv)
+    params = Params(**{k: getattr(args, k) for k in asdict(Params())})
+    try:
+        params.check()
+        channels, raster, t = load_capture(args.csv)
+    except (OSError, KeyError, ValueError) as exc:
+        print(f"Fehler: {exc}", file=sys.stderr)
+        return 1
+    results = {name: run(x, raster, 1.0, params) for name, x in channels.items()}
+    print(f"{raster.fs:.2f} SPS, {raster.n_block} Werte je Block, {len(t) / raster.fs:.2f} s")
+    print("Kanal     Zeit_s  Richtung  vorher_mA  nachher_mA  max_mA  Spitze_mA  Dauer_ms  Hinweise")
+    out = []
+    for name, res in results.items():
+        for e in res.events:
+            print(f"{name:5}  {t[e.start]:9.4f}  {'steigend' if e.kind == RISING else 'fallend ':8}  "
+                  f"{e.i_pre_ma:9.1f}  {e.i_post_ma:10.1f}  {e.i_os_ma:6.0f}  {e.i_peak_ma:9.0f}  "
+                  f"{'>max' if e.dur_ms == DUR_TIMEOUT else e.dur_ms:>8}  {e.flag_text()}")
+            out.append({"kanal": name, "t_s": float(t[e.start]), **asdict(e)})
+        if res.discarded:
+            print(f"{name:5}  {res.discarded} Auslösung(en) ohne bleibende Änderung verworfen")
+    if args.json:
+        args.json.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
+    if args.plot:
+        _plot(args.plot, channels, results, raster, t)
+    return 0
+
+
+def _plot(path: Path, channels: dict[str, np.ndarray], results: dict[str, Result], raster: Raster,
+          t: np.ndarray) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(len(channels), 1, figsize=(10, 2.4 * len(channels)), sharex=True, squeeze=False)
+    for ax, (name, x) in zip(axes[:, 0], channels.items()):
+        n = raster.n_half
+        half = ((x[:len(x) // n * n] - x.mean()).reshape(-1, n) ** 2).mean(axis=1)
+        rms = np.sqrt((half[1:] + half[:-1]) / 2)
+        ax.plot(t[2 * n - 1::n][:len(rms)], rms, lw=0.9)
+        for e in results[name].events:
+            ax.axvline(t[e.start], color="tab:green" if e.kind == RISING else "tab:red", lw=1)
+        ax.set_ylabel(f"{name} [mA eff.]")
+        ax.grid(alpha=0.3)
+    axes[-1, 0].set_xlabel("Zeit [s]")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
