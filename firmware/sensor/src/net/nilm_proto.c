@@ -10,24 +10,49 @@
 #include "proto/nilm_proto.h"
 
 /* ------------------------------------------------------------ Byte-Hilfen */
+
+/**
+ * @brief 16-bit-Wert Little-Endian schreiben.
+ *
+ * @param[out] p Ziel im Puffer
+ * @param[in] v Wert
+ */
 static void put_u16(uint8_t *p, uint16_t v)
 {
 	p[0] = (uint8_t)v;
 	p[1] = (uint8_t)(v >> 8);
 }
 
+/**
+ * @brief 32-bit-Wert Little-Endian schreiben.
+ *
+ * @param[out] p Ziel im Puffer
+ * @param[in] v Wert
+ */
 static void put_u32(uint8_t *p, uint32_t v)
 {
 	put_u16(p, (uint16_t)v);
 	put_u16(p + 2, (uint16_t)(v >> 16));
 }
 
+/**
+ * @brief 64-bit-Wert Little-Endian schreiben.
+ *
+ * @param[out] p Ziel im Puffer
+ * @param[in] v Wert
+ */
 static void put_u64(uint8_t *p, uint64_t v)
 {
 	put_u32(p, (uint32_t)v);
 	put_u32(p + 4, (uint32_t)(v >> 32));
 }
 
+/**
+ * @brief Gleitkommazahl (IEEE 754, 32 bit) Little-Endian schreiben.
+ *
+ * @param[out] p Ziel im Puffer
+ * @param[in] f Wert
+ */
 static void put_f32(uint8_t *p, float f)
 {
 	uint32_t v;
@@ -36,21 +61,45 @@ static void put_f32(uint8_t *p, float f)
 	put_u32(p, v);
 }
 
+/**
+ * @brief 16-bit-Wert Little-Endian lesen.
+ *
+ * @param[in] p Quelle im Puffer
+ * @return gelesener Wert
+ */
 static uint16_t get_u16(const uint8_t *p)
 {
 	return (uint16_t)(p[0] | (uint16_t)p[1] << 8);
 }
 
+/**
+ * @brief 32-bit-Wert Little-Endian lesen.
+ *
+ * @param[in] p Quelle im Puffer
+ * @return gelesener Wert
+ */
 static uint32_t get_u32(const uint8_t *p)
 {
 	return get_u16(p) | (uint32_t)get_u16(p + 2) << 16;
 }
 
+/**
+ * @brief 64-bit-Wert Little-Endian lesen.
+ *
+ * @param[in] p Quelle im Puffer
+ * @return gelesener Wert
+ */
 static uint64_t get_u64(const uint8_t *p)
 {
 	return get_u32(p) | (uint64_t)get_u32(p + 4) << 32;
 }
 
+/**
+ * @brief Gleitkommazahl (IEEE 754, 32 bit) Little-Endian lesen.
+ *
+ * @param[in] p Quelle im Puffer
+ * @return gelesener Wert
+ */
 static float get_f32(const uint8_t *p)
 {
 	uint32_t v = get_u32(p);
@@ -60,6 +109,12 @@ static float get_f32(const uint8_t *p)
 	return f;
 }
 
+/**
+ * @brief Gesetzte Bits zählen.
+ *
+ * @param[in] v Bitmaske
+ * @return Anzahl, 0 bis 8
+ */
 static unsigned int popcount8(uint8_t v)
 {
 	unsigned int n = 0;
@@ -71,6 +126,15 @@ static unsigned int popcount8(uint8_t v)
 }
 
 /* ------------------------------------------------------------ Kopf und Längen */
+
+/**
+ * @brief Gemeinsamen Paketkopf (NILM_HDR_LEN Byte) schreiben.
+ *
+ * @param[out] p Anfang des Pakets
+ * @param[in] type Nachrichtenart, NILM_T_*
+ * @param[in] unit_id Kennung der Einheit
+ * @param[in] boot_id Kennung des Starts
+ */
 static void put_hdr(uint8_t *p, uint8_t type, uint16_t unit_id, uint32_t boot_id)
 {
 	p[0] = NILM_PROTO_VER;
@@ -79,7 +143,17 @@ static void put_hdr(uint8_t *p, uint8_t type, uint16_t unit_id, uint32_t boot_id
 	put_u32(p + 4, boot_id);
 }
 
-/* Schritte 1–5 aus FORMAT.md 1.3 */
+/**
+ * @brief Paketkopf prüfen und lesen (FORMAT.md 1.3, Schritte 1 bis 5).
+ *
+ * @param[in] buf empfangene Bytes
+ * @param[in] len Anzahl der Bytes
+ * @param[in] type erwartete Nachrichtenart, NILM_T_*
+ * @param[in] fixed Länge des festen Teils in Byte
+ * @param[out] unit_id Kennung der Einheit
+ * @param[out] boot_id Kennung des Starts
+ * @return NILM_PROTO_OK oder ein negativer Fehler
+ */
 static int check_hdr(const uint8_t *buf, size_t len, uint8_t type, size_t fixed,
 		     uint16_t *unit_id, uint32_t *boot_id)
 {
@@ -103,7 +177,13 @@ static int check_hdr(const uint8_t *buf, size_t len, uint8_t type, size_t fixed,
 	return NILM_PROTO_OK;
 }
 
-/* Schritt 7: genau die verlangte Länge */
+/**
+ * @brief Gesamtlänge prüfen (FORMAT.md 1.3, Schritt 7): genau die verlangte.
+ *
+ * @param[in] len Anzahl der empfangenen Bytes
+ * @param[in] total verlangte Länge
+ * @return NILM_PROTO_OK, NILM_PROTO_E_SHORT oder NILM_PROTO_E_LENGTH
+ */
 static int check_total(size_t len, size_t total)
 {
 	if (len < total) {
@@ -113,6 +193,13 @@ static int check_total(size_t len, size_t total)
 }
 
 /* ------------------------------------------------------------ POST e */
+
+/**
+ * @brief Wertebereich eines Events prüfen (Kanal und Art).
+ *
+ * @param[in] e Event
+ * @return true, wenn zulässig
+ */
 static bool event_ok(const struct nilm_event *e)
 {
 	return e->ch < NILM_N_CH && (e->kind == NILM_EV_RISING || e->kind == NILM_EV_FALLING);
@@ -200,6 +287,15 @@ int nilm_events_decode(const uint8_t *buf, size_t len, struct nilm_events *m)
 }
 
 /* ------------------------------------------------------------ POST r */
+
+/**
+ * @brief Festen Teil einer RMS-Nachricht prüfen.
+ *
+ * @param[in] n Anzahl der Zeitpunkte
+ * @param[in] ch_mask Kanalmaske
+ * @param[in] interval_ms Abstand der Zeitpunkte in ms
+ * @return true, wenn alle drei Werte ungleich 0 sind
+ */
 static bool rms_fixed_ok(uint8_t n, uint8_t ch_mask, uint16_t interval_ms)
 {
 	return n != 0u && ch_mask != 0u && interval_ms != 0u;
@@ -259,6 +355,17 @@ int nilm_rms_decode(const uint8_t *buf, size_t len, struct nilm_rms *m)
 #define INT24_MIN (-(1L << 23))
 #define INT24_MAX ((1L << 23) - 1)
 
+/**
+ * @brief Festen Teil einer Rohdaten-Nachricht prüfen.
+ *
+ * @param[in] raw_id Nummer des Fensters
+ * @param[in] ch Kanal
+ * @param[in] fmt Zahlenformat, NILM_RAW_FMT_*
+ * @param[in] n_samples Länge des ganzen Fensters in Werten
+ * @param[in] offset erster Wert dieses Stücks
+ * @param[in] count Anzahl der Werte in diesem Stück
+ * @return true, wenn alles zulässig ist und das Stück im Fenster liegt
+ */
 static bool raw_fixed_ok(uint32_t raw_id, uint8_t ch, uint8_t fmt, uint16_t n_samples,
 			 uint16_t offset, uint16_t count)
 {
@@ -335,6 +442,14 @@ int nilm_raw_decode(const uint8_t *buf, size_t len, struct nilm_raw *m)
 }
 
 /* ------------------------------------------------------------ POST s */
+
+/**
+ * @brief Wertebereich der Felder kind und adc_mode prüfen.
+ *
+ * @param[in] kind Art der Meldung, NILM_ST_*
+ * @param[in] adc_mode Leistungsmodus des ADC, 0 bis 2
+ * @return true, wenn beide zulässig sind
+ */
 static bool status_fixed_ok(uint8_t kind, uint8_t adc_mode)
 {
 	return kind <= NILM_ST_CHANGE && adc_mode <= 2u;
@@ -477,6 +592,16 @@ int nilm_ack_decode(const uint8_t *buf, size_t len, struct nilm_ack *m)
 }
 
 /* ------------------------------------------------------------ Zeitabgleich */
+
+/**
+ * @brief Kopf und Länge eines Zeitabgleich-Pakets prüfen.
+ *
+ * @param[in] buf empfangene Bytes
+ * @param[in] len Anzahl der Bytes
+ * @param[in] response true: Antwort erwartet, false: Anfrage oder Nachtrag
+ * @param[in] size verlangte Länge
+ * @return NILM_PROTO_OK oder ein negativer Fehler
+ */
 static int check_sync(const uint8_t *buf, size_t len, bool response, size_t size)
 {
 	if (len < 2u) {

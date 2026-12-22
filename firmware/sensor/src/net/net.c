@@ -48,11 +48,8 @@ LOG_MODULE_REGISTER(net, LOG_LEVEL_INF);
 
 static otInstance *ot;
 static otUdpSocket sync_sock;
-static struct k_thread net_tcb;
-static K_THREAD_STACK_DEFINE(net_stack, NET_STACK);
 static K_SEM_DEFINE(wake, 0, 1);
 static K_SEM_DEFINE(resp_sem, 0, 1);
-static K_SEM_DEFINE(sync_sem, 0, 1);
 static K_SEM_DEFINE(radio_off_sem, 0, 1);
 
 static atomic_t attached, radio_on, provisioned, req_status, req_sync;
@@ -63,13 +60,9 @@ static uint32_t cfg_seen;
 static struct net_plan plan;
 static struct net_plan_cfg pcfg;
 static struct tsync ts;           /* nur unter der OpenThread-Sperre */
-static uint64_t utc_ref_ns, utc_ref_us;
 
-static struct {
-	enum net_state state;
-	uint32_t tx_ok, tx_timeout, tx_rejected, tx_dropped, tx_errors, detaches;
-	uint64_t last_ack_us;
-} st;
+/* Zustand und Zähler; die Werte aus OpenThread und tsync ergänzt net_info_get() */
+static struct net_info st = { .rloc16 = 0xFFFE, .parent_rloc16 = 0xFFFE, .rssi_dbm = 127 };
 
 static struct {
 	otCoapCode code;
@@ -86,6 +79,13 @@ const char *net_state_str(enum net_state s)
 }
 
 /* ------------------------------------------------------------ OpenThread */
+
+/**
+ * @brief Rückruf von OpenThread: Anmeldung am Netz oder Abriss festhalten.
+ *
+ * @param[in] flags was sich geändert hat, OT_CHANGED_*
+ * @param[in] ctx unbenutzt
+ */
 static void on_state(otChangedFlags flags, void *ctx)
 {
 	otDeviceRole role;
@@ -108,6 +108,14 @@ static void on_state(otChangedFlags flags, void *ctx)
 
 static struct openthread_state_changed_callback state_cb = { .otCallback = on_state };
 
+/**
+ * @brief Rückruf von OpenThread: CoAP-Antwort nach resp kopieren und exchange() wecken.
+ *
+ * @param[in] ctx Nummer des Austauschs (gen); eine Antwort auf einen alten zählt nicht
+ * @param[in] msg Antwort, nur bei OT_ERROR_NONE gültig
+ * @param[in] info unbenutzt
+ * @param[in] err OT_ERROR_NONE oder Grund, warum keine Antwort kam
+ */
 static void on_response(void *ctx, otMessage *msg, const otMessageInfo *info, otError err)
 {
 	ARG_UNUSED(info);
@@ -123,25 +131,31 @@ static void on_response(void *ctx, otMessage *msg, const otMessageInfo *info, ot
 	k_sem_give(&resp_sem);
 }
 
+/**
+ * @brief Rückruf von OpenThread: Antwort des Zeitabgleichs mit Empfangszeit an tsync geben.
+ *
+ * @param[in] ctx unbenutzt
+ * @param[in] msg empfangenes UDP-Paket
+ * @param[in] info unbenutzt
+ */
 static void on_sync(void *ctx, otMessage *msg, const otMessageInfo *info)
 {
 	uint64_t t4 = diag_now_us();
 	uint8_t buf[NILM_SYNC_RESP_LEN + 1u];
-	struct nilm_sync_resp m;
 	uint16_t n;
 
 	ARG_UNUSED(ctx);
 	ARG_UNUSED(info);
 	n = otMessageRead(msg, otMessageGetOffset(msg), buf, sizeof(buf));
-	if (tsync_response(&ts, buf, n, t4)) {
-		if (nilm_sync_resp_decode(buf, n, &m) == NILM_PROTO_OK) {
-			utc_ref_ns = m.t3_utc_ns;
-			utc_ref_us = t4;
-		}
-		k_sem_give(&sync_sem);
-	}
+	(void)tsync_response(&ts, buf, n, t4); /* zählt ts.answered, darauf wartet sync_series() */
 }
 
+/**
+ * @brief Adresse des Pi bestimmen: aus cfg, sonst CONFIG_NILM_SERVER_ADDR.
+ *
+ * @param[out] a Adresse
+ * @return false, wenn keine hinterlegt ist
+ */
 static bool server_addr(otIp6Address *a)
 {
 	static const uint8_t none[16];
@@ -154,6 +168,27 @@ static bool server_addr(otIp6Address *a)
 	       otIp6AddressFromString(CONFIG_NILM_SERVER_ADDR, a) == OT_ERROR_NONE;
 }
 
+/**
+ * @brief Prüfen, ob Zugangsdaten zum Thread-Netz da sind (im Flash oder aus secrets.conf).
+ *
+ * @return true, wenn vorhanden
+ */
+static bool has_dataset(void)
+{
+	bool ok;
+
+	openthread_mutex_lock();
+	ok = otDatasetIsCommissioned(ot);
+	openthread_mutex_unlock();
+	/* ohne Datensatz im Flash gilt der aus secrets.conf, sofern gesetzt (E14) */
+	return ok || sizeof(CONFIG_OPENTHREAD_NETWORKKEY) > 1u;
+}
+
+/**
+ * @brief Abfrageabstand beim Parent setzen: kurz = schnelle Antworten, lang = wenig Strom.
+ *
+ * @param[in] ms Abstand in ms
+ */
 static void poll_period(uint32_t ms)
 {
 	openthread_mutex_lock();
@@ -162,7 +197,53 @@ static void poll_period(uint32_t ms)
 }
 
 /* ------------------------------------------------------------ CoAP */
-/* 0 = Antwort in resp, -ETIMEDOUT, -EIO (nicht gesendet) */
+
+/**
+ * @brief CoAP-Nachricht mit Kopf, Pfad, Abfrage und Nutzlast füllen.
+ *
+ * @param[in,out] m leere Nachricht
+ * @param[in] method OT_COAP_CODE_GET oder OT_COAP_CODE_POST
+ * @param[in] path Ressource auf dem Pi, z. B. "e"
+ * @param[in] query Abfrage oder NULL
+ * @param[in] payload Nutzlast; NULL erlaubt, wenn len = 0
+ * @param[in] len Länge der Nutzlast in Byte
+ * @return OT_ERROR_NONE oder ein Fehler, dann muss der Aufrufer m freigeben
+ */
+static otError fill_request(otMessage *m, otCoapCode method, const char *path, const char *query,
+			    const uint8_t *payload, uint16_t len)
+{
+	otError e;
+
+	otCoapMessageInit(m, OT_COAP_TYPE_CONFIRMABLE, method);
+	otCoapMessageGenerateToken(m, COAP_TOKEN_LEN);
+	/* Reihenfolge der Optionen ist vorgeschrieben: Pfad (11), Format (12), Abfrage (15) */
+	e = otCoapMessageAppendUriPathOptions(m, path);
+	if (e == OT_ERROR_NONE && len > 0u) {
+		e = otCoapMessageAppendContentFormatOption(
+			m, OT_COAP_OPTION_CONTENT_FORMAT_OCTET_STREAM);
+	}
+	if (e == OT_ERROR_NONE && query != NULL) {
+		e = otCoapMessageAppendUriQueryOptions(m, query);
+	}
+	if (e != OT_ERROR_NONE || len == 0u) {
+		return e;
+	}
+	e = otCoapMessageSetPayloadMarker(m);
+	return e == OT_ERROR_NONE ? otMessageAppend(m, payload, len) : e;
+}
+
+/**
+ * @brief CoAP-Anfrage senden und auf die Antwort warten. Sie steht danach in resp.
+ *
+ * @param[in] method OT_COAP_CODE_GET oder OT_COAP_CODE_POST
+ * @param[in] path Ressource auf dem Pi
+ * @param[in] query Abfrage oder NULL
+ * @param[in] payload Nutzlast oder NULL
+ * @param[in] len Länge der Nutzlast in Byte
+ * @retval 0 Antwort in resp, der CoAP-Code ist noch nicht geprüft
+ * @retval -EIO nicht gesendet
+ * @retval -ETIMEDOUT keine Antwort
+ */
 static int exchange(otCoapCode method, const char *path, const char *query, const uint8_t *payload,
 		    uint16_t len)
 {
@@ -183,22 +264,7 @@ static int exchange(otCoapCode method, const char *path, const char *query, cons
 	(void)otLinkSetPollPeriod(ot, cfg.op.poll_active_ms);
 	m = server_addr(&mi.mPeerAddr) ? otCoapNewMessage(ot, NULL) : NULL;
 	if (m != NULL) {
-		otCoapMessageInit(m, OT_COAP_TYPE_CONFIRMABLE, method);
-		otCoapMessageGenerateToken(m, COAP_TOKEN_LEN);
-		e = otCoapMessageAppendUriPathOptions(m, path);
-		if (e == OT_ERROR_NONE && len > 0u) {
-			e = otCoapMessageAppendContentFormatOption(
-				m, OT_COAP_OPTION_CONTENT_FORMAT_OCTET_STREAM);
-		}
-		if (e == OT_ERROR_NONE && query != NULL) {
-			e = otCoapMessageAppendUriQueryOptions(m, query);
-		}
-		if (e == OT_ERROR_NONE && len > 0u) {
-			e = otCoapMessageSetPayloadMarker(m);
-		}
-		if (e == OT_ERROR_NONE && len > 0u) {
-			e = otMessageAppend(m, payload, len);
-		}
+		e = fill_request(m, method, path, query, payload, len);
 		if (e == OT_ERROR_NONE) {
 			e = otCoapSendRequestWithParameters(ot, m, &mi, on_response, (void *)g, &tx);
 		}
@@ -222,6 +288,11 @@ static int exchange(otCoapCode method, const char *path, const char *query, cons
 	return 0;
 }
 
+/**
+ * @brief CoAP-Code der letzten Antwort einordnen: 2.xx, 4.xx oder 5.xx.
+ *
+ * @return NET_OK, NET_REJECTED oder NET_LATER
+ */
 static enum net_result code_result(void)
 {
 	unsigned int class = (unsigned int)resp.code >> 5;
@@ -229,6 +300,15 @@ static enum net_result code_result(void)
 	return class == 2u ? NET_OK : class == 4u ? NET_REJECTED : NET_LATER;
 }
 
+/**
+ * @brief Paket an den Pi senden und die Quittung lesen. Führt die Zähler.
+ *
+ * @param[in] path Ressource auf dem Pi
+ * @param[in] payload kodiertes Paket
+ * @param[in] len Länge aus nilm_*_encode(); negativ = Kodierfehler
+ * @param[out] ack Quittung, nur bei NET_OK gültig
+ * @return Ergebnis des Austauschs
+ */
 static enum net_result post(const char *path, const uint8_t *payload, int len, struct nilm_ack *ack)
 {
 	enum net_result r;
@@ -269,6 +349,11 @@ static uint32_t raw_id;          /* Fenster in Arbeit */
 static uint16_t raw_offset;
 static uint16_t cfg_ver_refused; /* Stand, den diese Firmware nicht annehmen kann */
 
+/**
+ * @brief Neue Konfiguration anfordern, wenn der Pi einen anderen Stand meldet.
+ *
+ * @param[in] ack letzte Quittung des Pi
+ */
 static void check_cfg_ver(const struct nilm_ack *ack)
 {
 	if (ack->cfg_ver != 0u && ack->cfg_ver != cfg.cfg_ver && ack->cfg_ver != cfg_ver_refused) {
@@ -276,6 +361,14 @@ static void check_cfg_ver(const struct nilm_ack *ack)
 	}
 }
 
+/**
+ * @brief Statusmeldung senden.
+ *
+ * Eine unbeantwortete Meldung wird unverändert wiederholt.
+ *
+ * @param[in] kind NILM_ST_REGULAR oder NILM_ST_HELLO
+ * @return Ergebnis des Austauschs
+ */
 static enum net_result send_status(uint8_t kind)
 {
 	static struct nilm_status m;
@@ -296,9 +389,14 @@ static enum net_result send_status(uint8_t kind)
 	return r;
 }
 
-/*
- * Quittung in den Speicher übernehmen. Der Pi quittiert die letzte Nummer
- * des Pakets; weniger heißt, er hat nicht alles gespeichert.
+/**
+ * @brief Quittung in den Speicher übernehmen.
+ *
+ * Der Pi quittiert die letzte Nummer des Pakets; weniger heißt, er hat nicht alles gespeichert.
+ *
+ * @param[in] kind Ring, aus dem das Paket kam
+ * @param[in] ack letzte Quittung des Pi
+ * @return NET_OK oder NET_LATER, wenn die Nummer nicht passt
  */
 static enum net_result settle(enum store_kind kind, const struct nilm_ack *ack)
 {
@@ -311,6 +409,11 @@ static enum net_result settle(enum store_kind kind, const struct nilm_ack *ack)
 	return NET_OK;
 }
 
+/**
+ * @brief Nächstes Bündel Events senden.
+ *
+ * @return Ergebnis; NET_OK auch, wenn nichts wartet
+ */
 static enum net_result send_events(void)
 {
 	static struct nilm_events m;
@@ -326,6 +429,11 @@ static enum net_result send_events(void)
 	return r == NET_OK ? settle(STORE_EV, &ack) : r;
 }
 
+/**
+ * @brief Nächste Reihe von Effektivwerten senden.
+ *
+ * @return Ergebnis; NET_OK auch, wenn nichts wartet
+ */
 static enum net_result send_rms(void)
 {
 	static struct nilm_rms m;
@@ -341,6 +449,13 @@ static enum net_result send_rms(void)
 	return r == NET_OK ? settle(STORE_RMS, &ack) : r;
 }
 
+/**
+ * @brief Nächstes Stück des ältesten Rohdatenfensters senden.
+ *
+ * Wo es weitergeht, sagt der Pi in der Quittung (FORMAT.md 5).
+ *
+ * @return Ergebnis; NET_OK auch, wenn nichts wartet
+ */
 static enum net_result send_raw(void)
 {
 	static struct nilm_raw m;
@@ -382,6 +497,13 @@ static enum net_result send_raw(void)
 	return NET_OK;
 }
 
+/**
+ * @brief Konfiguration vom Pi holen und übernehmen.
+ *
+ * Eine ungültige wird vermerkt und nicht noch einmal geholt.
+ *
+ * @return Ergebnis des Austauschs
+ */
 static enum net_result fetch_config(void)
 {
 	static struct nilm_cfg m;
@@ -414,6 +536,13 @@ static enum net_result fetch_config(void)
 }
 
 /* ------------------------------------------------------------ Zeitabgleich */
+
+/**
+ * @brief Ein Paket des Zeitabgleichs senden.
+ *
+ * @param[in] followup true = Nachtrag am Ende der Serie, false = Anfrage
+ * @return true, wenn gesendet
+ */
 static bool sync_send(bool followup)
 {
 	otMessageInfo mi = { .mPeerPort = TSYNC_PORT };
@@ -440,6 +569,11 @@ static bool sync_send(bool followup)
 	return e == OT_ERROR_NONE;
 }
 
+/**
+ * @brief Serie von TSYNC_N Anfragen für den Zeitabgleich senden, dann den Nachtrag.
+ *
+ * @return NET_OK, wenn mindestens eine Antwort kam, sonst NET_NO_ANSWER
+ */
 static enum net_result sync_series(void)
 {
 	uint32_t before = ts.answered;
@@ -457,6 +591,13 @@ static enum net_result sync_series(void)
 }
 
 /* ------------------------------------------------------------ Ablauf */
+
+/**
+ * @brief Geänderte Konfiguration übernehmen.
+ *
+ * Im Betrieb folgt ein neues Hello: Kalibrierwerte stehen nur dort, und der Pi braucht sie zu den
+ * neuen Daten.
+ */
 static void reload_cfg(void)
 {
 	if (cfg_seen == cfg_gen()) {
@@ -474,7 +615,11 @@ static void reload_cfg(void)
 	}
 }
 
-/* Watchdog füttern, auch wenn lange nichts zu tun ist */
+/**
+ * @brief Warten, bis die Zeit um ist oder jemand weckt. Füttert dabei den Watchdog.
+ *
+ * @param[in] ms höchste Wartezeit in ms
+ */
 static void wait_wake(uint32_t ms)
 {
 	int64_t end = k_uptime_get() + ms;
@@ -489,16 +634,14 @@ static void wait_wake(uint32_t ms)
 	}
 }
 
+/**
+ * @brief Thread-Netz einschalten: Link-Modus, Datensatz, Sendeleistung, Abfrageabstand.
+ *
+ * @return false ohne Datensatz oder Kennung oder bei einem Fehler
+ */
 static bool start_thread_stack(void)
 {
-	bool ok;
-
-	openthread_mutex_lock();
-	ok = otDatasetIsCommissioned(ot);
-	openthread_mutex_unlock();
-	/* ohne Datensatz im Flash gilt der aus secrets.conf, sofern gesetzt (E14) */
-	ok = ok || sizeof(CONFIG_OPENTHREAD_NETWORKKEY) > 1u;
-	if (!ok || cfg.unit.unit_id == 0u) {
+	if (!has_dataset() || cfg.unit.unit_id == 0u) {
 		return false;
 	}
 	/* setzt Link-Modus, Datensatz und schaltet IPv6 und Thread ein */
@@ -512,6 +655,10 @@ static bool start_thread_stack(void)
 	return true;
 }
 
+/**
+ * @brief Zustand GETRENNT: Anmeldung mit wachsendem Abstand versuchen, bis sie gelingt oder der
+ *     Funk aus soll.
+ */
 static void detached_loop(void)
 {
 	uint32_t attempt = 0;
@@ -528,6 +675,12 @@ static void detached_loop(void)
 	}
 }
 
+/**
+ * @brief Die von net_plan_next() gewählte Aufgabe ausführen.
+ *
+ * @param[in] a Aufgabe, nicht NET_WAIT
+ * @return Ergebnis für net_plan_done()
+ */
 static enum net_result run_action(enum net_action a)
 {
 	switch (a) {
@@ -546,6 +699,11 @@ static enum net_result run_action(enum net_action a)
 	}
 }
 
+/**
+ * @brief Dreimal abgelehnte Nachricht verwerfen, damit sie die folgenden nicht aufhält.
+ *
+ * @param[in] a Aufgabe, deren Nachricht verworfen wird
+ */
 static void drop_message(enum net_action a)
 {
 	st.tx_dropped++;
@@ -559,6 +717,10 @@ static void drop_message(enum net_action a)
 	}
 }
 
+/**
+ * @brief Einen Schritt im angemeldeten Zustand ausführen: Hello, erster Zeitabgleich, dann die
+ *     Sendeplanung.
+ */
 static void connected_step(void)
 {
 	enum net_action a;
@@ -613,6 +775,13 @@ static void connected_step(void)
 	}
 }
 
+/**
+ * @brief Thread des Moduls: schaltet zwischen Funk aus, GETRENNT und angemeldet um.
+ *
+ * @param[in] p1 unbenutzt
+ * @param[in] p2 unbenutzt
+ * @param[in] p3 unbenutzt
+ */
 static void net_thread(void *p1, void *p2, void *p3)
 {
 	ARG_UNUSED(p1);
@@ -652,6 +821,9 @@ static void net_thread(void *p1, void *p2, void *p3)
 	}
 }
 
+static K_THREAD_STACK_DEFINE(net_stack, NET_STACK);
+static struct k_thread net_tcb;
+
 int net_start(void)
 {
 	otSockAddr local = { .mPort = 0 };
@@ -680,7 +852,7 @@ int net_start(void)
 		return -EIO;
 	}
 	(void)openthread_state_changed_callback_register(&state_cb);
-	atomic_set(&provisioned, otDatasetIsCommissioned(ot) || sizeof(CONFIG_OPENTHREAD_NETWORKKEY) > 1u);
+	atomic_set(&provisioned, has_dataset());
 	tid = k_thread_create(&net_tcb, net_stack, K_THREAD_STACK_SIZEOF(net_stack), net_thread, NULL,
 			      NULL, NULL, NET_PRIORITY, 0, K_NO_WAIT);
 	(void)k_thread_name_set(tid, "net");
@@ -731,25 +903,21 @@ void net_radio(bool on, uint32_t timeout_ms)
 void net_info_get(struct net_info *info)
 {
 	otRouterInfo parent;
-	uint64_t now = diag_now_us();
+	uint64_t now;
 
-	*info = (struct net_info){
-		.state = st.state, .rloc16 = 0xFFFE, .parent_rloc16 = 0xFFFE, .rssi_dbm = 127,
-		.tx_ok = st.tx_ok, .tx_timeout = st.tx_timeout, .tx_rejected = st.tx_rejected,
-		.tx_dropped = st.tx_dropped, .tx_errors = st.tx_errors, .detaches = st.detaches,
-		.last_ack_us = st.last_ack_us,
-	};
+	*info = st;
 	if (ot == NULL) {
 		return;
 	}
 	openthread_mutex_lock();
+	now = diag_now_us(); /* erst mit Sperre: sonst kann last_ok_us jünger sein als now */
 	info->mac_retry = otLinkGetCounters(ot)->mTxRetry;
 	info->cca_fail = otLinkGetCounters(ot)->mTxErrCca;
 	info->rloc16 = otThreadGetRloc16(ot);
 	info->last_sync_us = ts.last_ok_us;
 	info->sync_sent = ts.sent;
 	info->sync_answered = ts.answered;
-	info->utc_ns = utc_ref_us ? utc_ref_ns + (now - utc_ref_us) * 1000u : 0u;
+	info->utc_ns = ts.last_ok_us ? ts.last_utc_ns + (now - ts.last_ok_us) * 1000u : 0u;
 	if (atomic_get(&attached) && otThreadGetParentInfo(ot, &parent) == OT_ERROR_NONE) {
 		info->parent_rloc16 = parent.mRloc16;
 		(void)otThreadGetParentAverageRssi(ot, &info->rssi_dbm);

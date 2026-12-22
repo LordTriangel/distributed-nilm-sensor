@@ -45,6 +45,13 @@ static K_SEM_DEFINE(drdy_sem, 0, 1);
 static uint32_t drdy_count; /* Flanken, nur im ISR geschrieben */
 static uint64_t drdy_time;  /* GRTC-Zeit der letzten Flanke, nur im ISR geschrieben */
 
+/**
+ * @brief Interrupt der fallenden DRDY-Flanke: Zeit nehmen, zählen, wartenden Thread wecken.
+ *
+ * @param[in] port GPIO-Port, unbenutzt
+ * @param[in] cb Rückruf-Eintrag, unbenutzt
+ * @param[in] pins auslösende Pins, unbenutzt
+ */
 static void drdy_isr(const struct device *port, struct gpio_callback *cb, uint32_t pins)
 {
 	ARG_UNUSED(port);
@@ -56,6 +63,15 @@ static void drdy_isr(const struct device *port, struct gpio_callback *cb, uint32
 	k_sem_give(&drdy_sem);
 }
 
+/**
+ * @brief adc_bus.xfer: einen Rahmen über SPI tauschen, CS für die Dauer aktiv.
+ *
+ * @param[in] bus Busschicht, unbenutzt (es gibt nur eine)
+ * @param[in] tx zu sendende Bytes
+ * @param[out] rx empfangene Bytes
+ * @param[in] len Länge in Byte
+ * @return 0 oder Fehler des SPI-Treibers
+ */
 static int bus_xfer(const struct adc_bus *bus, const uint8_t *tx, uint8_t *rx, size_t len)
 {
 	const struct spi_buf txb = { .buf = (void *)tx, .len = len };
@@ -67,30 +83,60 @@ static int bus_xfer(const struct adc_bus *bus, const uint8_t *tx, uint8_t *rx, s
 	return spi_transceive_dt(&spi_cfg[spi_cur], &txs, &rxs);
 }
 
+/**
+ * @brief adc_bus.drdy_wait: schlafen, bis die nächste DRDY-Flanke kommt.
+ *
+ * @param[in] bus Busschicht, unbenutzt (es gibt nur eine)
+ * @param[in] timeout_us höchste Wartezeit in us
+ * @return 0 oder -EAGAIN nach Ablauf der Zeit
+ */
 static int bus_drdy_wait(const struct adc_bus *bus, uint32_t timeout_us)
 {
 	ARG_UNUSED(bus);
 	return k_sem_take(&drdy_sem, K_USEC(timeout_us)) ? -EAGAIN : 0;
 }
 
+/**
+ * @brief adc_bus.drdy_clear: schon gemeldete DRDY-Flanken verwerfen.
+ *
+ * @param[in] bus Busschicht, unbenutzt (es gibt nur eine)
+ */
 static void bus_drdy_clear(const struct adc_bus *bus)
 {
 	ARG_UNUSED(bus);
 	k_sem_reset(&drdy_sem);
 }
 
+/**
+ * @brief adc_bus.sync_set: Pin ADC_SYNC_RST_N schalten.
+ *
+ * @param[in] bus Busschicht, unbenutzt (es gibt nur eine)
+ * @param[in] low true = low (aktiv), false = high
+ */
 static void bus_sync_set(const struct adc_bus *bus, bool low)
 {
 	ARG_UNUSED(bus);
 	(void)gpio_pin_set_raw(sync.port, sync.pin, low ? 0 : 1);
 }
 
+/**
+ * @brief adc_bus.clk_en_set: Taktgeber X1 schalten.
+ *
+ * @param[in] bus Busschicht, unbenutzt (es gibt nur eine)
+ * @param[in] on true = an
+ */
 static void bus_clk_en_set(const struct adc_bus *bus, bool on)
 {
 	ARG_UNUSED(bus);
 	(void)gpio_pin_set_raw(clk_en.port, clk_en.pin, on ? 1 : 0);
 }
 
+/**
+ * @brief adc_bus.delay_us: warten; ab 1 ms schläft der Thread, darunter wartet die CPU aktiv.
+ *
+ * @param[in] bus Busschicht, unbenutzt (es gibt nur eine)
+ * @param[in] us Wartezeit in us
+ */
 static void bus_delay_us(const struct adc_bus *bus, uint32_t us)
 {
 	ARG_UNUSED(bus);
@@ -101,12 +147,25 @@ static void bus_delay_us(const struct adc_bus *bus, uint32_t us)
 	}
 }
 
+/**
+ * @brief adc_bus.now_us: aktuelle Zeit lesen.
+ *
+ * @param[in] bus Busschicht, unbenutzt (es gibt nur eine)
+ * @return GRTC-Zeit in us
+ */
 static uint64_t bus_now_us(const struct adc_bus *bus)
 {
 	ARG_UNUSED(bus);
 	return k_cyc_to_us_floor64(k_cycle_get_64());
 }
 
+/**
+ * @brief adc_bus.drdy_snapshot: siehe adc_bus_zephyr_drdy_snapshot().
+ *
+ * @param[in] bus Busschicht, unbenutzt (es gibt nur eine)
+ * @param[out] edges Flanken seit dem Start
+ * @param[out] t_us Zeit der letzten Flanke in us
+ */
 static void bus_drdy_snapshot(const struct adc_bus *bus, uint32_t *edges, uint64_t *t_us)
 {
 	ARG_UNUSED(bus);

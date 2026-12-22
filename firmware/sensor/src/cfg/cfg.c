@@ -25,7 +25,15 @@ static K_MUTEX_DEFINE(lock);
 static struct cfg cur;
 static atomic_t gen = ATOMIC_INIT(1);
 
-/* Speicherort und Länge zu einem Schlüssel; false = unbekannt */
+/**
+ * @brief Speicherort und Länge zu einem Settings-Schlüssel finden.
+ *
+ * @param[in] c Konfiguration, in die gezeigt wird
+ * @param[in] key Schlüssel ohne "nilm/", z. B. "det" oder "ch/3"
+ * @param[out] p Zeiger auf die Gruppe in c
+ * @param[out] len Länge der Gruppe in Byte
+ * @return true, wenn der Schlüssel bekannt ist; sonst bleiben p und len unverändert
+ */
 static bool slot(struct cfg *c, const char *key, void **p, size_t *len)
 {
 	const struct {
@@ -54,6 +62,18 @@ static bool slot(struct cfg *c, const char *key, void **p, size_t *len)
 	return false;
 }
 
+/**
+ * @brief Rückruf der Settings: einen gespeicherten Eintrag in die Konfiguration lesen.
+ *
+ * Einträge mit falscher Länge werden gemeldet und übersprungen, dort bleibt der Startwert.
+ *
+ * @param[in] key Schlüssel ohne "nilm/"
+ * @param[in] len gespeicherte Länge in Byte
+ * @param[in] read_cb Lesefunktion der Settings
+ * @param[in] arg Argument für read_cb
+ * @param[out] param Ziel, eine struct cfg
+ * @return immer 0, damit das Laden weitergeht
+ */
 static int load_cb(const char *key, size_t len, settings_read_cb read_cb, void *arg, void *param)
 {
 	size_t want;
@@ -71,7 +91,13 @@ static int load_cb(const char *key, size_t len, settings_read_cb read_cb, void *
 	return 0;
 }
 
-/* Nur geänderte Gruppen schreiben */
+/**
+ * @brief Nur die geänderten Gruppen in den Flash schreiben.
+ *
+ * @param[in] old zuletzt gespeicherte Konfiguration
+ * @param[in] new neue Konfiguration
+ * @return 0 oder Fehler der Settings
+ */
 static int save(struct cfg *old, struct cfg *new)
 {
 	static const char *const keys[] = { "unit", "det",  "raw",  "op",   "ch/0", "ch/1", "ch/2",

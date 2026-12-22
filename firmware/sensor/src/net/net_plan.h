@@ -53,18 +53,61 @@ struct net_plan {
 	enum net_action last;
 };
 
+/**
+ * @brief Sendeplanung zurücksetzen; Status und Zeitabgleich sind sofort fällig.
+ *
+ * @param[out] p Zustand der Sendeplanung
+ * @param[in] now_ms aktuelle Zeit in ms
+ */
 void net_plan_init(struct net_plan *p, int64_t now_ms);
+
+/**
+ * @brief Nächste Aufgabe wählen. Vorher den Bestand (pending_*) in p setzen.
+ *
+ * @param[in,out] p Zustand der Sendeplanung
+ * @param[in] c Abstände und Paketgröße
+ * @param[in] now_ms aktuelle Zeit in ms
+ * @param[out] wait_ms bei NET_WAIT: Zeit bis zur nächsten Entscheidung in ms, sonst 0
+ * @return Aufgabe oder NET_WAIT
+ */
 enum net_action net_plan_next(struct net_plan *p, const struct net_plan_cfg *c, int64_t now_ms,
 			      uint32_t *wait_ms);
-/* Ergebnis des Austauschs a; true: die Nachricht ist zu verwerfen (dreimal abgelehnt) */
+
+/**
+ * @brief Ergebnis einer Aufgabe eintragen und den nächsten Termin setzen.
+ *
+ * @param[in,out] p Zustand der Sendeplanung
+ * @param[in] c Abstände und Paketgröße
+ * @param[in] a ausgeführte Aufgabe
+ * @param[in] res Ergebnis des Austauschs
+ * @param[in] now_ms aktuelle Zeit in ms
+ * @return true, wenn die Nachricht zu verwerfen ist (NET_REJECT_MAX-mal abgelehnt)
+ */
 bool net_plan_done(struct net_plan *p, const struct net_plan_cfg *c, enum net_action a,
 		   enum net_result res, int64_t now_ms);
 
-/* Wie viele Events bzw. Abtastwerte in max_payload Byte passen */
+/**
+ * @brief Wie viele Events in eine Nachricht passen.
+ *
+ * @param[in] max_payload größte Nutzlast in Byte
+ * @return 1 bis NET_EV_BUNDLE
+ */
 uint8_t net_plan_ev_max(uint16_t max_payload);
+
+/**
+ * @brief Wie viele Abtastwerte in eine Nachricht passen.
+ *
+ * @param[in] max_payload größte Nutzlast in Byte
+ * @return 1 bis NILM_RAW_MAX_COUNT
+ */
 uint16_t net_plan_raw_max(uint16_t max_payload);
 
-/* Wartezeit bis zum nächsten Anmeldeversuch im Zustand GETRENNT: 10 s verdoppelnd bis 5 min */
+/**
+ * @brief Wartezeit bis zum nächsten Anmeldeversuch im Zustand GETRENNT: 10 s verdoppelnd bis 5 min.
+ *
+ * @param[in] attempt bisherige Versuche, ab 0
+ * @return Wartezeit in ms
+ */
 uint32_t net_plan_backoff_ms(uint32_t attempt);
 
 #endif /* NILM_NET_PLAN_H */

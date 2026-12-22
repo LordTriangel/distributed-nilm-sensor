@@ -9,7 +9,14 @@
 
 #include "proto/nilm_proto.h"
 
-/* kind: NILM_ST_*; vergibt die nächste seq */
+/**
+ * @brief Statusmeldung aus den Ständen aller Module füllen.
+ *
+ * Vergibt die nächste laufende Nummer und setzt das Zeitfenster der Erntemessung zurück.
+ *
+ * @param[out] m Statusmeldung
+ * @param[in] kind Art der Meldung, NILM_ST_*
+ */
 void status_fill(struct nilm_status *m, uint8_t kind);
 
 #endif /* NILM_STATUS_H */

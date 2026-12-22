@@ -1,4 +1,6 @@
 /*
+ * Umsetzung zu pwr_core.h; dort steht die Beschreibung der öffentlichen Funktionen.
+ *
  * SPDX-License-Identifier: MIT
  */
 

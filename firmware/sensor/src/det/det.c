@@ -39,6 +39,13 @@ static K_MUTEX_DEFINE(out_lock);
 static K_CONDVAR_DEFINE(sec_cond);
 static float rms_now[DET_CH], rms_sec[DET_CH];
 
+/**
+ * @brief Strom auf ganze mA runden und auf 16 Bit begrenzen.
+ *
+ * @param[in] ma Strom in mA
+ * @param[in,out] flags bekommt NILM_EVF_OVERRANGE, wenn begrenzt wurde
+ * @return Strom in mA, höchstens 65535
+ */
 static uint16_t sat16(float ma, uint8_t *flags)
 {
 	if (ma > 65535.0f) {
@@ -48,6 +55,13 @@ static uint16_t sat16(float ma, uint8_t *flags)
 	return (uint16_t)lrintf(ma);
 }
 
+/**
+ * @brief Rückruf des Rechenkerns: Event in das Protokollformat bringen und an rec geben.
+ *
+ * @param[in] user unbenutzt
+ * @param[in] e Event des Rechenkerns
+ * @param[in] slot zugehöriges Rohdatenfenster oder NULL
+ */
 static void on_event(void *user, const struct det_event *e, struct det_slot *slot)
 {
 	struct nilm_event ev = {
@@ -70,6 +84,13 @@ static void on_event(void *user, const struct det_event *e, struct det_slot *slo
 	rec_event(&ev, slot);
 }
 
+/**
+ * @brief Rückruf des Rechenkerns: 1-s-Werte an rec geben und Wartende wecken.
+ *
+ * @param[in] user unbenutzt
+ * @param[in] t_us Ende der Sekunde, Einheitenzeit in us
+ * @param[in] ma Effektivwert je Kanal in mA
+ */
 static void on_rms_1s(void *user, uint64_t t_us, const float ma[DET_CH])
 {
 	uint16_t v[DET_CH];
@@ -87,8 +108,17 @@ static void on_rms_1s(void *user, uint64_t t_us, const float ma[DET_CH])
 	k_mutex_unlock(&out_lock);
 }
 
-static void params_from_cfg(struct det_params *p)
+/**
+ * @brief Aktuelle Konfiguration holen, umrechnen und die PGA-Werte an acq geben.
+ *
+ * @param[out] p Parameter für den Rechenkern
+ */
+static void cfg_fetch(struct det_params *p)
 {
+	uint8_t gain[ADS_CHANNELS];
+
+	cfg_seen = cfg_gen();
+	cfg_get(&cfg);
 	det_params_default(p, 0.0f);
 	p->w = cfg.det.w_half;
 	p->g = cfg.det.gap_half;
@@ -104,58 +134,47 @@ static void params_from_cfg(struct det_params *p)
 		p->ch[i].lsb_ma = adc_lsb_na(cfg.ch[i].pga, cfg.ch[i].cal_gain) / 1e6f;
 		p->ch[i].thr_abs_ma = cfg.ch[i].thr_abs_ma;
 		p->ch[i].thr_rel = cfg.ch[i].thr_rel_permille / 1000.0f;
-	}
-}
-
-/*
- * Neue Konfiguration übernehmen; true, wenn die Erkennung dafür neu aufsetzt. Eine andere
- * PGA-Verstärkung braucht einen Neustart des ADC.
- */
-static bool cfg_reload(bool first)
-{
-	uint8_t gain[ADS_CHANNELS];
-	struct cfg old = cfg;
-	struct det_params p;
-	bool regain = first, ch_changed = first;
-
-	cfg_seen = cfg_gen();
-	cfg_get(&cfg);
-	params_from_cfg(&p);
-	if (first) {
-		static const struct det_raster r = {
-			.fdata_mhz = ADC_F_DATA_MHZ,
-			.n_half = ADC_N_HALF,
-			.n_rms_1s = ADC_N_RMS_1S,
-			.filter_delay_us = ACQ_FILTER_DELAY_US,
-		};
-		static const struct det_ops ops = { .event = on_event, .rms_1s = on_rms_1s };
-
-		det_core_init(&core, &r, &p, &ops);
-	} else {
-		/* Kalibrierung oder Freigabe geändert: der Pegelsprung ist kein Schaltereignis */
-		ch_changed = memcmp(old.ch, cfg.ch, sizeof(cfg.ch)) != 0;
-		if (ch_changed) {
-			det_core_gap(&core);
-		}
-		for (uint32_t i = 0; i < DET_CH; i++) {
-			core.ch[i].has_gap_level = core.ch[i].has_gap_level && !ch_changed;
-			regain |= old.ch[i].pga != cfg.ch[i].pga;
-		}
-		if (!det_core_params_set(&core, &p)) {
-			LOG_ERR("Parameter der Erkennung ungültig, alte bleiben");
-		}
-	}
-	for (uint32_t i = 0; i < ADS_CHANNELS; i++) {
 		gain[i] = cfg.ch[i].pga;
 	}
 	acq_gain_set(gain);
-	if (regain && !first) {
+}
+
+/**
+ * @brief Geänderte Konfiguration im laufenden Betrieb übernehmen.
+ *
+ * Eine andere PGA-Verstärkung startet den ADC neu.
+ *
+ * @return true, wenn sich Kanalwerte geändert haben und die Erkennung deshalb neu aufsetzt
+ */
+static bool cfg_reload(void)
+{
+	struct cfg old = cfg;
+	struct det_params p;
+	bool ch_changed, pga_changed = false;
+
+	cfg_fetch(&p);
+	ch_changed = memcmp(old.ch, cfg.ch, sizeof(cfg.ch)) != 0;
+	if (ch_changed) {
+		/* Kalibrierung oder Freigabe geändert: der Pegelsprung ist kein Schaltereignis */
+		det_core_gap(&core);
+		for (uint32_t i = 0; i < DET_CH; i++) {
+			core.ch[i].has_gap_level = false;
+			pga_changed |= old.ch[i].pga != cfg.ch[i].pga;
+		}
+	}
+	if (!det_core_params_set(&core, &p)) {
+		LOG_ERR("Parameter der Erkennung ungültig, alte bleiben");
+	}
+	if (pga_changed) {
 		(void)acq_start();
 	}
 	return ch_changed;
 }
 
-/* Startwert des Offsets: Kurzmessung beim ADC-Start, sonst der Wert aus cfg (Plan 4.3) */
+/**
+ * @brief Startwert des Offsets setzen: Kurzmessung beim ADC-Start, sonst der Wert aus cfg (Plan
+ *     4.3).
+ */
 static void offsets_init(void)
 {
 	const struct adc_offset *ofs = acq_start_offset();
@@ -169,6 +188,12 @@ static void offsets_init(void)
 	}
 }
 
+/**
+ * @brief Einen lückenlos anschließenden Block auspacken und durch den Rechenkern schicken.
+ *
+ * @param[in] blk Block von acq
+ * @param[in] prev_us Anker des Blocks davor in us
+ */
 static void process(const struct acq_block *blk, uint64_t prev_us)
 {
 	uint32_t t0 = k_cycle_get_32(), us;
@@ -191,6 +216,15 @@ static void process(const struct acq_block *blk, uint64_t prev_us)
 	k_mutex_unlock(&out_lock);
 }
 
+/**
+ * @brief Thread der Erkennung: Blöcke holen, prüfen, verarbeiten.
+ *
+ * Bei Lücken setzt er die Erkennung neu auf, bei einem Neustart des ADC die ganze Kette.
+ *
+ * @param[in] p1 unbenutzt
+ * @param[in] p2 unbenutzt
+ * @param[in] p3 unbenutzt
+ */
 static void det_thread(void *p1, void *p2, void *p3)
 {
 	uint64_t prev_us = 0;
@@ -216,12 +250,12 @@ static void det_thread(void *p1, void *p2, void *p3)
 				diag_wdt_suspend(DIAG_WDT_DET);
 			}
 			if (cfg_gen() != cfg_seen) {
-				(void)cfg_reload(false);
+				(void)cfg_reload();
 			}
 			continue;
 		}
 		diag_alive(DIAG_WDT_DET);
-		if (cfg_gen() != cfg_seen && cfg_reload(false)) {
+		if (cfg_gen() != cfg_seen && cfg_reload()) {
 			in_step = false;
 			continue;
 		}
@@ -266,9 +300,18 @@ static struct k_thread det_tcb;
 
 void det_start(void)
 {
+	static const struct det_raster raster = {
+		.fdata_mhz = ADC_F_DATA_MHZ,
+		.n_half = ADC_N_HALF,
+		.n_rms_1s = ADC_N_RMS_1S,
+		.filter_delay_us = ACQ_FILTER_DELAY_US,
+	};
+	static const struct det_ops ops = { .event = on_event, .rms_1s = on_rms_1s };
+	struct det_params p;
 	k_tid_t tid;
 
-	(void)cfg_reload(true);
+	cfg_fetch(&p);
+	det_core_init(&core, &raster, &p, &ops);
 	tid = k_thread_create(&det_tcb, det_stack, K_THREAD_STACK_SIZEOF(det_stack), det_thread, NULL,
 			      NULL, NULL, DET_PRIORITY, K_FP_REGS, K_NO_WAIT);
 	(void)k_thread_name_set(tid, "det");

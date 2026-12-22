@@ -7,6 +7,9 @@
 #ifndef NILM_UI_H
 #define NILM_UI_H
 
+/**
+ * @brief Thread für Taster und OLED starten. Einmal beim Start; ohne I2C bleibt die Anzeige aus.
+ */
 void ui_start(void);
 
 #endif /* NILM_UI_H */

@@ -69,6 +69,16 @@ static uint32_t write_errors;
 static int64_t saved_at;
 static bool ready;
 
+/**
+ * @brief Rückruf der Settings: gesicherten Quittungsstand lesen.
+ *
+ * @param[in] key unbenutzt
+ * @param[in] len gespeicherte Länge; eine unpassende wird ignoriert
+ * @param[in] read_cb Lesefunktion der Settings
+ * @param[in] arg Argument für read_cb
+ * @param[in] param unbenutzt
+ * @return immer 0, damit das Laden weitergeht
+ */
 static int load_cb(const char *key, size_t len, settings_read_cb read_cb, void *arg, void *param)
 {
 	ARG_UNUSED(key);
@@ -79,6 +89,9 @@ static int load_cb(const char *key, size_t len, settings_read_cb read_cb, void *
 	return 0;
 }
 
+/**
+ * @brief Quittungsstand und Statusnummer in die Settings schreiben. Nur mit gehaltener Sperre.
+ */
 static void save(void)
 {
 	for (unsigned int i = 0; i < STORE_KINDS; i++) {
@@ -138,6 +151,17 @@ uint32_t store_boot_id(void)
 	return boot;
 }
 
+/**
+ * @brief Eintrag in einen Ring schreiben, unter der Sperre und mit Fehlerzähler.
+ *
+ * @param[in] kind Ring
+ * @param[in] a erster Teil
+ * @param[in] a_len Länge in Byte
+ * @param[in] b zweiter Teil oder NULL
+ * @param[in] b_len Länge in Byte
+ * @param[out] seq vergebene Nummer; NULL erlaubt
+ * @return 0, -ENODEV ohne Speicher, sonst Fehler von ring_put()
+ */
 static int put(enum store_kind kind, const void *a, size_t a_len, const void *b, size_t b_len,
 	       uint32_t *seq)
 {
@@ -189,7 +213,17 @@ int store_raw_put(struct store_raw_info *info, const uint8_t *data)
 	return put(STORE_RAW, &rec, sizeof(rec), data, 3u * info->n_samples, &info->raw_id);
 }
 
-/* Nächster heiler Eintrag; beschädigte am Anfang zählen als verloren und gelten als quittiert */
+/**
+ * @brief Nächsten heilen Eintrag suchen.
+ *
+ * Beschädigte am Anfang zählen als verloren und gelten als quittiert; innerhalb eines Bündels endet
+ * dieses vor dem beschädigten.
+ *
+ * @param[in,out] r Ring
+ * @param[in,out] e Position; e->loc.fe_sector = NULL beginnt vorn
+ * @param[in] min_len kleinste gültige Länge der Nutzdaten
+ * @return 0 oder -ENOENT
+ */
 static int next_ok(struct ring *r, struct ring_entry *e, size_t min_len)
 {
 	bool first = e->loc.fe_sector == NULL;

@@ -16,29 +16,68 @@
 
 enum diag_wdt { DIAG_WDT_DET = 0, DIAG_WDT_NET, DIAG_WDT_COUNT };
 
-/* Einheitenzeit in us: k_cycle_get_64() löst am GRTC 1 us auf (Plan 4.11) */
+/**
+ * @brief Einheitenzeit lesen: k_cycle_get_64() löst am GRTC 1 us auf (Plan 4.11).
+ *
+ * @return Zeit seit dem Start in us
+ */
 static inline uint64_t diag_now_us(void)
 {
 	return k_cyc_to_us_floor64(k_cycle_get_64());
 }
 
-/* Neustartgrund lesen und Watchdog starten */
+/**
+ * @brief Neustartgrund lesen, boot_id würfeln und Watchdog starten. Als Erstes in main() aufrufen.
+ */
 void diag_init(void);
-/* Zufallszahl dieses Starts */
+
+/**
+ * @brief Kennung dieses Starts lesen.
+ *
+ * @return Zufallszahl ungleich 0, bei jedem Start neu
+ */
 uint32_t diag_boot_id(void);
-/* Tabelle reset_reason in FORMAT.md 6 */
+
+/**
+ * @brief Grund des letzten Neustarts lesen.
+ *
+ * @return Kode laut Tabelle reset_reason in FORMAT.md 6
+ */
 uint8_t diag_reset_reason(void);
+
+/**
+ * @brief Neustartgrund als Text.
+ *
+ * @param[in] reason Kode aus diag_reset_reason()
+ * @return Text, "?" bei unbekanntem Kode
+ */
 const char *diag_reset_str(uint8_t reason);
 
-/*
- * Lebenszeichen eines Threads. Das erste schaltet dessen Überwachung ein,
- * diag_wdt_suspend() wieder aus: ohne Analogteil kommen keine Blöcke, und
- * ein Watchdog-Neustart würde daran nichts ändern (F-SE-09).
+/**
+ * @brief Lebenszeichen eines Threads an den Watchdog.
+ *
+ * Das erste schaltet dessen Überwachung ein. Bleibt es danach zu lange aus, startet die Einheit
+ * neu.
+ *
+ * @param[in] ch Kennung des Threads
  */
 void diag_alive(enum diag_wdt ch);
+
+/**
+ * @brief Watchdog-Überwachung eines Threads ausschalten, bis zum nächsten diag_alive().
+ *
+ * Ohne Analogteil kommen keine Blöcke, und ein Watchdog-Neustart würde daran nichts ändern
+ * (F-SE-09).
+ *
+ * @param[in] ch Kennung des Threads
+ */
 void diag_wdt_suspend(enum diag_wdt ch);
 
-/* Prüfeingang D0 (CONFIG_NILM_DIAG_TRIGGER), sonst ohne Wirkung */
+/**
+ * @brief Prüfeingang D0 einrichten (CONFIG_NILM_DIAG_TRIGGER), sonst ohne Wirkung.
+ *
+ * @return 0 oder Fehler des GPIO-Treibers
+ */
 int diag_trigger_init(void);
 
 #endif /* NILM_DIAG_H */

@@ -14,6 +14,14 @@
 #include "adc_raster.h"
 #include "pwr.h"
 
+/**
+ * @brief acq stats: Zähler der Erfassung und Offset vom letzten Start ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv keine weiteren Argumente
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 {
 	const struct adc_offset *ofs = acq_start_offset();
@@ -44,6 +52,14 @@ static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief acq start: Startsequenz ausführen und Erfassung (neu) starten.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv keine weiteren Argumente
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_start(const struct shell *sh, size_t argc, char **argv)
 {
 	int err;
@@ -55,6 +71,14 @@ static int cmd_start(const struct shell *sh, size_t argc, char **argv)
 	return err;
 }
 
+/**
+ * @brief acq stop: Erfassung anhalten.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv keine weiteren Argumente
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_stop(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);

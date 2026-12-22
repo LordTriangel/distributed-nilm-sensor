@@ -1,4 +1,6 @@
 /*
+ * Umsetzung zu tsync.h; dort steht die Beschreibung der öffentlichen Funktionen.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -53,6 +55,7 @@ bool tsync_response(struct tsync *s, const uint8_t *buf, size_t len, uint64_t t4
 	s->prev_seq = m.seq;
 	s->prev_t4_us = t4_us;
 	s->last_ok_us = t4_us;
+	s->last_utc_ns = m.t3_utc_ns;
 	s->answered++;
 	return true;
 }

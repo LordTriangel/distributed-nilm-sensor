@@ -15,15 +15,38 @@
 #include "det_core.h"
 #include "proto/nilm_proto.h"
 
+/**
+ * @brief Schreiber-Thread starten. Einmal beim Start, nach store_init().
+ */
 void rec_start(void);
 
-/* Blockieren nie. slot (darf NULL sein) gibt rec nach dem Schreiben frei. */
+/**
+ * @brief Event zum Speichern übergeben. Blockiert nie, auch aus einem Interrupt erlaubt.
+ *
+ * @param[in] ev Event; wird kopiert
+ * @param[in,out] slot zugehöriges Rohdatenfenster oder NULL; rec gibt es nach dem Schreiben frei
+ */
 void rec_event(const struct nilm_event *ev, struct det_slot *slot);
+
+/**
+ * @brief 1-s-Werte zum Speichern übergeben. Blockiert nie.
+ *
+ * @param[in] t_us Ende der Sekunde, Einheitenzeit in us
+ * @param[in] ma Effektivwert je Kanal in mA
+ * @param[in] ch_mask freigegebene Kanäle, Bit k = Kanal k
+ */
 void rec_rms(uint64_t t_us, const uint16_t ma[NILM_N_CH], uint8_t ch_mask);
-/* Angefangene RMS-Reihe sofort schreiben (Messung angehalten) */
+
+/**
+ * @brief Angefangene RMS-Reihe sofort schreiben lassen (Messung angehalten). Blockiert nie.
+ */
 void rec_flush(void);
 
-/* Verworfene Aufträge, weil die Warteschlange voll war */
+/**
+ * @brief Verworfene Aufträge zählen (Warteschlange war voll).
+ *
+ * @return Anzahl seit dem Start
+ */
 uint32_t rec_dropped(void);
 
 #endif /* NILM_REC_H */

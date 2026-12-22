@@ -63,6 +63,14 @@ const struct adc_offset *acq_start_offset(void)
 	return &start_offset;
 }
 
+/**
+ * @brief Fertigen Block an den Verbraucher übergeben.
+ *
+ * Hat er den vorigen noch nicht abgeholt, wird dieser verworfen, denn sein Puffer wird gleich
+ * überschrieben; der neue Block trägt dann ACQ_BLK_F_OVERRUN.
+ *
+ * @param[in,out] blk fertiger Block
+ */
 static void deliver(struct acq_block *blk)
 {
 	if (k_msgq_put(&blk_q, blk, K_NO_WAIT) != 0) {
@@ -75,14 +83,20 @@ static void deliver(struct acq_block *blk)
 	stats.blocks++;
 }
 
-/* Analogteil weg: X1 aus (Plan 4.9, ANALOG_AUS) und an pwr melden */
+/**
+ * @brief Analogteil als ausgefallen behandeln: X1 aus (Plan 4.9, ANALOG_AUS), an pwr melden.
+ */
 static void analog_lost(void)
 {
 	adc_clock_off(&adc);
 	pwr_report_analog(PWR_ANALOG_OFF);
 }
 
-/* Liest Blöcke, bis eine Stopp-Anforderung kommt oder DRDY ausbleibt */
+/**
+ * @brief Rahmen lesen und als Blöcke übergeben, bis acq_stop() kommt oder DRDY ausbleibt.
+ *
+ * Fehlt eine DRDY-Flanke, wird neu synchronisiert und mit einem neuen Block weitergemacht.
+ */
 static void run(void)
 {
 	const struct adc_bus *bus = adc.bus;
@@ -138,6 +152,13 @@ static void run(void)
 	}
 }
 
+/**
+ * @brief Erfassungsthread: wartet auf go(), führt run() aus und meldet das Ende.
+ *
+ * @param[in] p1 unbenutzt
+ * @param[in] p2 unbenutzt
+ * @param[in] p3 unbenutzt
+ */
 static void acq_thread(void *p1, void *p2, void *p3)
 {
 	ARG_UNUSED(p1);
@@ -163,9 +184,12 @@ int acq_init(void)
 	return err;
 }
 
-/*
- * Thread anhalten; true, wenn er lief. Alle Wartezeiten im Thread sind
- * begrenzt (Resync höchstens 3, sonst 1 DRDY-Timeout), 1 s reicht.
+/**
+ * @brief Erfassungsthread anhalten und warten, bis er steht. Nur mit gehaltener ctl_lock.
+ *
+ * Alle Wartezeiten im Thread sind begrenzt (Resync höchstens 3, sonst 1 DRDY-Timeout), 1 s reicht.
+ *
+ * @return true, wenn die Erfassung lief
  */
 static bool halt(void)
 {
@@ -173,17 +197,19 @@ static bool halt(void)
 		return false;
 	}
 	atomic_set(&stop_req, 1);
-	if (k_sem_take(&idle_sem, K_MSEC(1000)) != 0) {
+	if (k_sem_take(&idle_sem, K_MSEC(1000)) == 0) {
+		atomic_set(&stop_req, 0);
+	} else {
 		/* stop_req bleibt gesetzt, der Thread hält spätestens nach dem nächsten Rahmen */
 		LOG_ERR("Erfassungsthread hält nicht an");
-		k_msgq_purge(&blk_q);
-		return true;
 	}
-	atomic_set(&stop_req, 0);
 	k_msgq_purge(&blk_q);
 	return true;
 }
 
+/**
+ * @brief Erfassungsthread loslaufen lassen. Nur mit gehaltener ctl_lock und konfiguriertem ADC.
+ */
 static void go(void)
 {
 	atomic_set(&stop_req, 0);
@@ -294,14 +320,14 @@ uint32_t acq_block_check(const struct acq_block *blk, uint32_t *n_crc)
 		uint32_t f = ads_frame_check(&blk->p_data[i * ADS_FRAME_BYTES], adc.ch_mask);
 
 		all |= f;
-		crc += (f & ADS_CHK_CRC) ? 1u : 0u;
-		stats.crc_errors += (f & ADS_CHK_CRC) ? 1u : 0u;
-		stats.reset_frames += (f & ADS_CHK_RESET) ? 1u : 0u;
-		stats.rx_crc_errors += (f & ADS_CHK_RX_CRC) ? 1u : 0u;
-		stats.regmap_frames += (f & ADS_CHK_REG_MAP) ? 1u : 0u;
-		stats.drdy_missing += (f & ADS_CHK_DRDY) ? 1u : 0u;
-		stats.clip_frames += (f & ADS_CHK_CLIP) ? 1u : 0u;
+		crc += (f & ADS_CHK_CRC) != 0u;
+		stats.reset_frames += (f & ADS_CHK_RESET) != 0u;
+		stats.rx_crc_errors += (f & ADS_CHK_RX_CRC) != 0u;
+		stats.regmap_frames += (f & ADS_CHK_REG_MAP) != 0u;
+		stats.drdy_missing += (f & ADS_CHK_DRDY) != 0u;
+		stats.clip_frames += (f & ADS_CHK_CLIP) != 0u;
 	}
+	stats.crc_errors += crc;
 	if (!(all & ADS_CHK_RESET) && crc < ADC_N_BLOCK) {
 		atomic_clear(&recover_cnt);
 	}

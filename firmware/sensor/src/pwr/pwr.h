@@ -18,7 +18,11 @@
 
 #include "pwr_core.h"
 
-/* Startversuch; liefert 0 oder den Fehler von acq_start() */
+/**
+ * @brief Startversuch des Analogteils.
+ *
+ * @return 0 oder der Fehler von acq_start()
+ */
 typedef int (*pwr_start_fn)(void);
 
 struct pwr_info {
@@ -32,17 +36,51 @@ struct pwr_info {
 	uint8_t flags;        /* NILM_PWR_* */
 };
 
+/**
+ * @brief Ernte-Eingang und Messung einrichten und die Zustandslogik starten. Einmal beim Start.
+ *
+ * @param[in] start Startversuch für den Analogteil (acq_start); NULL, wenn der ADC nicht
+ *     ansprechbar ist
+ */
 void pwr_init(pwr_start_fn start);
 
-/* Meldung von acq; bei OFF/FAULT plant pwr einen neuen Startversuch */
+/**
+ * @brief Zustand des Analogteils melden (von acq).
+ *
+ * Bei PWR_ANALOG_OFF und PWR_ANALOG_FAULT plant pwr einen neuen Startversuch.
+ *
+ * @param[in] state neuer Zustand
+ */
 void pwr_report_analog(enum pwr_analog state);
 
+/**
+ * @brief Zuletzt gemeldeten Zustand des Analogteils lesen.
+ *
+ * @return Zustand
+ */
 enum pwr_analog pwr_analog_get(void);
+
+/**
+ * @brief Zustand des Analogteils als Text.
+ *
+ * @param[in] state Zustand
+ * @return Text
+ */
 const char *pwr_analog_str(enum pwr_analog state);
 
+/**
+ * @brief Betriebszustand, Akku und Ernte lesen.
+ *
+ * @param[out] info aktuelle Werte
+ * @param[in] reset_eh true = Zeitfenster für eh_on_pct danach neu beginnen
+ */
 void pwr_info_get(struct pwr_info *info, bool reset_eh);
 
-/* LAGER: alles aus, System OFF, Wecken mit Taste OK (Plan 4.9). Kehrt zurück, bevor es losgeht. */
+/**
+ * @brief In LAGER wechseln: alles aus, System OFF, Wecken mit Taste OK (Plan 4.9).
+ *
+ * Kehrt zurück, bevor es losgeht.
+ */
 void pwr_storage_request(void);
 
 #endif /* NILM_PWR_H */

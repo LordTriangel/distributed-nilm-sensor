@@ -79,11 +79,26 @@ struct det_slot {
 };
 
 struct det_ops {
-	/* Event fertig; slot = Rohdatenfenster (Zustand HANDED) oder NULL */
+	/**
+	 * @brief Ein Event ist fertig.
+	 *
+	 * @param[in] user Zeiger aus det_ops.user
+	 * @param[in] ev Event; nur während des Aufrufs gültig
+	 * @param[in,out] slot Rohdatenfenster (Zustand DET_SLOT_HANDED) oder NULL; der
+	 *     Empfänger setzt es nach Gebrauch auf DET_SLOT_FREE
+	 */
 	void (*event)(void *user, const struct det_event *ev, struct det_slot *slot);
-	/* 1-s-Effektivwerte aller Kanäle in mA; t_us = Ende des Intervalls */
+
+	/**
+	 * @brief Eine Sekunde ist vollständig.
+	 *
+	 * @param[in] user Zeiger aus det_ops.user
+	 * @param[in] t_us Ende der Sekunde, Einheitenzeit in us
+	 * @param[in] ma Effektivwert je Kanal in mA
+	 */
 	void (*rms_1s)(void *user, uint64_t t_us, const float ma[DET_CH]);
-	void *user;
+
+	void *user; /* wird unverändert an die Rückrufe übergeben */
 };
 
 struct det_stats {
@@ -124,31 +139,90 @@ struct det_core {
 	struct det_slot slots[DET_SLOTS];
 };
 
+/**
+ * @brief Startwerte der Erkennung setzen (Plan 4.5), alle Kanäle an.
+ *
+ * @param[out] p Parameter
+ * @param[in] lsb_ma Primärstrom je LSB in mA, für alle Kanäle gleich
+ */
 void det_params_default(struct det_params *p, float lsb_ma);
+
+/**
+ * @brief Parameter der Erkennung auf zulässige Werte prüfen.
+ *
+ * @param[in] p zu prüfende Parameter
+ * @return true, wenn zulässig
+ */
 bool det_params_ok(const struct det_params *p);
 
+/**
+ * @brief Rechenkern anlegen. Danach je Block det_core_block() aufrufen.
+ *
+ * @param[out] d Zustand des Rechenkerns
+ * @param[in] r Raster: Datenrate, Halbschritt, Filterlaufzeit
+ * @param[in] p Parameter; müssen gültig sein (det_params_ok())
+ * @param[in] ops Rückrufe für Events und 1-s-Werte
+ */
 void det_core_init(struct det_core *d, const struct det_raster *r, const struct det_params *p,
 		   const struct det_ops *ops);
 
-/* Startwert des Offsets in LSB (Kurzmessung oder cal_offset); ohne ihn zählt der erste Block */
+/**
+ * @brief Startwert des Offsets setzen (Kurzmessung oder cal_offset).
+ *
+ * Ohne ihn zählt der Mittelwert des ersten Blocks.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ * @param[in] ch Kanal 0 bis 7
+ * @param[in] lsb Offset in LSB
+ */
 void det_core_offset_set(struct det_core *d, uint32_t ch, float lsb);
+
+/**
+ * @brief Aktuellen, laufend nachgeführten Offset lesen.
+ *
+ * @param[in] d Zustand des Rechenkerns
+ * @param[in] ch Kanal 0 bis 7
+ * @return Offset in LSB
+ */
 float det_core_offset_get(const struct det_core *d, uint32_t ch);
 
-/* Neue Parameter zwischen zwei Blöcken; ein laufender Übergang rechnet damit weiter */
+/**
+ * @brief Neue Parameter übernehmen, nur zwischen zwei Blöcken.
+ *
+ * Ein laufender Übergang rechnet damit weiter.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ * @param[in] p neue Parameter
+ * @return false, wenn sie ungültig sind; dann bleiben die alten
+ */
 bool det_core_params_set(struct det_core *d, const struct det_params *p);
 
-/* Erfassungslücke: laufende Übergänge abschließen, danach neu einschwingen (200 ms) */
+/**
+ * @brief Erfassungslücke melden: laufende Übergänge abschließen, danach neu einschwingen (200 ms).
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ */
 void det_core_gap(struct det_core *d);
 
-/*
- * Ein Block zu 2 * n_half Abtastwerten, x[k * DET_CH + ch] vorzeichenrichtig,
- * bad[k] != 0 = Rahmen k mit falschem CRC. prev_us/cur_us: Anker des vorigen
- * und dieses Blocks (Plan 4.4).
+/**
+ * @brief Einen Block Abtastwerte verarbeiten. Ergebnisse kommen über die Rückrufe in ops.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ * @param[in] x 2 * n_half Abtastwerte je Kanal, x[k * DET_CH + ch], vorzeichenrichtig in LSB
+ * @param[in] bad je Rahmen: ungleich 0 = falsches CRC, der Wert wird ersetzt
+ * @param[in] prev_us Anker des vorigen Blocks in us (Plan 4.4)
+ * @param[in] cur_us Anker dieses Blocks in us
  */
 void det_core_block(struct det_core *d, const int32_t *x, const uint8_t *bad,
 		    uint64_t prev_us, uint64_t cur_us);
 
-/* Laufender Effektivwert (20 ms) für Anzeige und Shell */
+/**
+ * @brief Laufenden Effektivwert (20 ms) für Anzeige und Shell lesen.
+ *
+ * @param[in] d Zustand des Rechenkerns
+ * @param[in] ch Kanal 0 bis 7
+ * @return Strom in mA; 0 direkt nach dem Start oder einer Lücke
+ */
 float det_core_rms_ma(const struct det_core *d, uint32_t ch);
 
 #endif /* NILM_DET_CORE_H */

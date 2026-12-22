@@ -1,4 +1,6 @@
 /*
+ * Umsetzung zu capout.h; dort steht die Beschreibung der öffentlichen Funktionen.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -35,7 +37,15 @@ void capout_header(capout_line_fn out, void *ctx, const struct capout_hdr *h)
 	out(ctx, line);
 }
 
-/* Byte `i` des gepackten Datenstroms (ältester Rahmen zuerst) */
+/**
+ * @brief Ein Byte des gepackten Datenstroms holen (ältester Rahmen zuerst).
+ *
+ * @param[in] src Ringpuffer mit den Rohdaten
+ * @param[in] off Byte-Lage der ausgegebenen Kanäle im Rahmen, nch Einträge
+ * @param[in] nch Anzahl der ausgegebenen Kanäle
+ * @param[in] i Position im Datenstrom
+ * @return Byte an dieser Position
+ */
 static uint8_t stream_byte(const struct capout_src *src, const uint8_t off[8],
 			   unsigned int nch, uint32_t i)
 {

@@ -1,4 +1,6 @@
 /*
+ * Umsetzung zu diag.h; dort steht die Beschreibung der öffentlichen Funktionen.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -28,32 +30,31 @@ static bool wdt_ready;
 static uint32_t boot_id;
 static uint8_t reason;
 
-static uint8_t map_reason(uint32_t c)
+/**
+ * @brief Bits von hwinfo in den Neustartgrund laut FORMAT.md 6 umsetzen.
+ *
+ * @param[in] cause ODER der RESET_*-Bits
+ * @return Kode 1 bis 7; 0 = unbekannt
+ */
+static uint8_t map_reason(uint32_t cause)
 {
 	/* Reihenfolge: das Aussagekräftigste zuerst, die Bits sammeln sich an */
-	if (c & RESET_WATCHDOG) {
-		return 3;
+	static const struct {
+		uint32_t bit;
+		uint8_t code;
+	} map[] = {
+		{ RESET_WATCHDOG, 3 }, { RESET_CPU_LOCKUP, 6 }, { RESET_LOW_POWER_WAKE, 7 },
+		{ RESET_BROWNOUT, 5 }, { RESET_SOFTWARE, 4 },   { RESET_PIN, 2 },
+		{ RESET_POR, 1 }, /* steht beim nRF54L für das Wecken durch VBUS */
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(map); i++) {
+		if (cause & map[i].bit) {
+			return map[i].code;
+		}
 	}
-	if (c & RESET_CPU_LOCKUP) {
-		return 6;
-	}
-	if (c & RESET_LOW_POWER_WAKE) {
-		return 7;
-	}
-	if (c & RESET_BROWNOUT) {
-		return 5;
-	}
-	if (c & RESET_SOFTWARE) {
-		return 4;
-	}
-	if (c & RESET_PIN) {
-		return 2;
-	}
-	/*
-	 * Der nRF54L meldet beim Einschalten kein Bit [prüfen am Gerät];
-	 * RESET_POR steht bei ihm für das Wecken durch VBUS.
-	 */
-	return c == 0u || (c & RESET_POR) ? 1 : 0;
+	/* Der nRF54L meldet beim Einschalten kein Bit [prüfen am Gerät] */
+	return cause == 0u ? 1 : 0;
 }
 
 const char *diag_reset_str(uint8_t r)
@@ -130,6 +131,15 @@ void diag_wdt_suspend(enum diag_wdt ch)
 static const struct gpio_dt_spec trig = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), trig_gpios);
 static struct gpio_callback trig_cb;
 
+/**
+ * @brief Interrupt am Prüfeingang: Pseudo-Event mit det = DIAG_DET_TRIGGER erzeugen.
+ *
+ * Flanken innerhalb von TRIG_MIN_US gelten als Prellen und zählen nicht.
+ *
+ * @param[in] port GPIO-Port, unbenutzt
+ * @param[in] cb Rückruf-Eintrag, unbenutzt
+ * @param[in] pins auslösende Pins, unbenutzt
+ */
 static void trig_isr(const struct device *port, struct gpio_callback *cb, uint32_t pins)
 {
 	static uint64_t last;

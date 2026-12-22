@@ -53,11 +53,24 @@ struct key_msg {
 K_MSGQ_DEFINE(key_q, sizeof(struct key_msg), 8, 8);
 
 /* ------------------------------------------------------------ SSD1306 */
+
+/**
+ * @brief Befehle an das SSD1306 senden.
+ *
+ * @param[in] c Befehlsbytes
+ * @param[in] n Anzahl
+ * @return 0 oder Fehler des I2C-Treibers
+ */
 static int oled_cmds(const uint8_t *c, size_t n)
 {
 	return i2c_burst_write(i2c, OLED_ADDR, CTRL_CMD, c, n);
 }
 
+/**
+ * @brief OLED mit Strom versorgen und einrichten. Die Anzeige bleibt dunkel, bis Inhalt da ist.
+ *
+ * @return 0 oder Fehler, wenn es nicht antwortet
+ */
 static int oled_on(void)
 {
 	static const uint8_t init[] = {
@@ -87,6 +100,9 @@ static int oled_on(void)
 	return err;
 }
 
+/**
+ * @brief Anzeige und Versorgung des OLED abschalten.
+ */
 static void oled_off(void)
 {
 	static const uint8_t off = 0xAE;
@@ -97,6 +113,12 @@ static void oled_off(void)
 	(void)regulator_disable(vdd);
 }
 
+/**
+ * @brief Alle Textzeilen in den Speicher des OLED schreiben.
+ *
+ * @param[in] rows UI_ROWS Zeilen zu UI_COLS Zeichen
+ * @return 0 oder Fehler des I2C-Treibers
+ */
 static int oled_draw(const char rows[UI_ROWS][UI_COLS + 1u])
 {
 	uint8_t px[OLED_W];
@@ -119,6 +141,13 @@ static int oled_draw(const char rows[UI_ROWS][UI_COLS + 1u])
 }
 
 /* ------------------------------------------------------------ Taster */
+
+/**
+ * @brief Rückruf des Input-Subsystems: Tastendruck mit Zeit an den ui-Thread geben.
+ *
+ * @param[in] evt Ereignis des Tasters
+ * @param[in] user unbenutzt
+ */
 static void on_input(struct input_event *evt, void *user)
 {
 	struct key_msg m = { .down = evt->value != 0, .t_ms = k_uptime_get() };
@@ -139,11 +168,23 @@ static void on_input(struct input_event *evt, void *user)
 INPUT_CALLBACK_DEFINE(NULL, on_input, NULL);
 
 /* ------------------------------------------------------------ Ablauf */
+
+/**
+ * @brief Alter eines Zeitpunkts ausrechnen.
+ *
+ * @param[in] t_us Einheitenzeit in us, 0 = nie
+ * @return Alter in s, -1 = nie
+ */
 static int32_t age_s(uint64_t t_us)
 {
 	return t_us == 0u ? -1 : (int32_t)((diag_now_us() - t_us) / 1000000u);
 }
 
+/**
+ * @brief Aktuelle Werte aller Module für die Anzeige einsammeln.
+ *
+ * @param[out] d Werte für ui_render()
+ */
 static void collect(struct ui_data *d)
 {
 	static struct cfg cfg;
@@ -171,6 +212,15 @@ static void collect(struct ui_data *d)
 	}
 }
 
+/**
+ * @brief Thread der Anzeige: Tasten auswerten, OLED schalten und zweimal je Sekunde neu zeichnen.
+ *
+ * Schläft, solange die Anzeige aus und keine Taste gedrückt ist.
+ *
+ * @param[in] p1 unbenutzt
+ * @param[in] p2 unbenutzt
+ * @param[in] p3 unbenutzt
+ */
 static void ui_thread(void *p1, void *p2, void *p3)
 {
 	static char rows[UI_ROWS][UI_COLS + 1u];

@@ -24,6 +24,14 @@
 #include "adc_bus_zephyr.h"
 #include "adc_raster.h"
 
+/**
+ * @brief adc info: Takt, Raster und Registerstand des letzten Starts ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv keine weiteren Argumente
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 {
 	const struct adc_dev *adc = acq_adc();
@@ -45,6 +53,14 @@ static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief adc probe: prüfen, ob der ADC antwortet (DRDY, ID).
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv keine weiteren Argumente
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_probe(const struct shell *sh, size_t argc, char **argv)
 {
 	static const char *const text[] = {
@@ -68,6 +84,14 @@ static int cmd_probe(const struct shell *sh, size_t argc, char **argv)
 	return r == ADC_PROBE_OK ? 0 : -EIO;
 }
 
+/**
+ * @brief adc reg <addr> [n]: Register lesen und ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv argv[1] = Adresse, argv[2] = Anzahl (sonst 1)
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_reg(const struct shell *sh, size_t argc, char **argv)
 {
 	uint8_t addr = (uint8_t)strtoul(argv[1], NULL, 0);
@@ -90,6 +114,14 @@ static int cmd_reg(const struct shell *sh, size_t argc, char **argv)
 	return err;
 }
 
+/**
+ * @brief adc wreg <addr> <wert>: Register schreiben und zurücklesen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv argv[1] = Adresse, argv[2] = Wert
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_wreg(const struct shell *sh, size_t argc, char **argv)
 {
 	uint8_t addr = (uint8_t)strtoul(argv[1], NULL, 0);
@@ -108,6 +140,14 @@ static int cmd_wreg(const struct shell *sh, size_t argc, char **argv)
 	return err;
 }
 
+/**
+ * @brief adc gc on|off: Global-Chop schalten, nur Diagnose.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv argv[1] = "on" oder "off"
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_gc(const struct shell *sh, size_t argc, char **argv)
 {
 	bool on = strcmp(argv[1], "on") == 0;
@@ -121,6 +161,14 @@ static int cmd_gc(const struct shell *sh, size_t argc, char **argv)
 	return err;
 }
 
+/**
+ * @brief adc offset [ms]: Offset je Kanal auf drei Arten messen und ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv argv[1] = Messdauer je Art in ms (sonst 1000)
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_offset(const struct shell *sh, size_t argc, char **argv)
 {
 	static const char *const name[] = { "MUX kurz", "Global-Chop", "Eingang" };
@@ -157,6 +205,14 @@ static int cmd_offset(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief adc sclk 2|4|8: SPI-Takt der Stufe A ändern (T-ADC-1).
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv argv[1] = Takt in MHz
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_sclk(const struct shell *sh, size_t argc, char **argv)
 {
 	uint32_t mhz = (uint32_t)strtoul(argv[1], NULL, 10);

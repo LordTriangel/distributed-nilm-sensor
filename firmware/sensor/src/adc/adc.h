@@ -58,78 +58,191 @@ struct adc_offset {
 	uint32_t crc_errors;
 };
 
-/* Standardkonfiguration: alle Kanäle, Gain 1, OCAL 0, GCAL 1, REG_CRC laut CONFIG_NILM_ADC_REG_CRC, RX_CRC aus */
+/**
+ * @brief Standardkonfiguration füllen.
+ *
+ * Alle Kanäle an, Gain 1, OCAL 0, GCAL 1, REG_CRC laut CONFIG_NILM_ADC_REG_CRC, RX_CRC aus.
+ *
+ * @param[out] cfg Konfiguration für adc_start()
+ */
 void adc_config_default(struct adc_config *cfg);
 
+/**
+ * @brief ADC-Zustand anlegen und mit der Busschicht verbinden. Greift nicht auf den ADC zu.
+ *
+ * @param[out] dev Zustand des ADC
+ * @param[in] bus Busschicht; muss so lange gültig bleiben wie dev
+ */
 void adc_init(struct adc_dev *dev, const struct adc_bus *bus);
 
-/*
- * X1 an, auf DRDY warten (höchstens 3 Blockdauern), ID lesen. X1 bleibt an;
- * adc_clock_off() schaltet ihn ab (Prüfung auf Rückkehr in ANALOG_AUS).
+/**
+ * @brief Prüfen, ob der ADC da ist: X1 an, auf DRDY warten, ID lesen.
+ *
+ * Wartet höchstens 3 Blockdauern auf DRDY. X1 bleibt danach an; adc_clock_off() schaltet ihn ab
+ * (Prüfung auf Rückkehr in ANALOG_AUS).
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[out] id gelesene ID; NULL erlaubt
+ * @return ADC_PROBE_OK oder der Grund, warum nicht
  */
 enum adc_probe_result adc_probe(struct adc_dev *dev, uint16_t *id);
+
+/**
+ * @brief Taktgeber X1 des ADC abschalten.
+ *
+ * @param[in,out] dev Zustand des ADC
+ */
 void adc_clock_off(struct adc_dev *dev);
 
-/*
- * Startsequenz Plan 4.3 Schritte 1-7: X1 an, Reset über SYNC/RESET, RESET-Bit
- * prüfen, ID, MODE (RESET = 0, CRC-Bits), CLOCK (XTAL_DIS = 1), GAIN, OCAL/GCAL,
- * Rücklesen, REGMAP_CRC lesen, SYNC-Puls, Rahmen verwerfen, DRDY-Periode
- * gegen den Sollwert aus der Build-Konfiguration prüfen.
- * 0, -ENODEV (kein DRDY), -EIO (falsche ID, Rücklesefehler, RESET-Bit fehlt),
- * -ERANGE (DRDY-Periode weicht mehr als ADC_DRDY_TOL_PPM ab: falscher
- * Oszillator bestückt), -EINVAL (Konfiguration ungültig), Busfehler.
- * X1 bleibt in jedem Fall an; bei -ENODEV schaltet der Aufrufer ihn ab.
+/**
+ * @brief ADC vollständig starten und konfigurieren (Plan 4.3, Schritte 1 bis 7).
+ *
+ * X1 an, Reset über SYNC/RESET, RESET-Bit prüfen, ID, MODE (RESET = 0, CRC-Bits), CLOCK (XTAL_DIS =
+ * 1), GAIN, OCAL/GCAL, Rücklesen, REGMAP_CRC lesen, DRDY-Periode gegen den Sollwert aus der
+ * Build-Konfiguration prüfen, SYNC-Puls, Rahmen verwerfen. X1 bleibt in jedem Fall an; bei -ENODEV
+ * schaltet der Aufrufer ihn ab.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[in] cfg gewünschte Konfiguration
+ * @retval 0 ADC läuft und liefert Rahmen
+ * @retval -EINVAL Konfiguration ungültig
+ * @retval -ENODEV kein DRDY: Analogteil unversorgt oder X1 fehlt
+ * @retval -EIO falsche ID, RESET-Bit fehlt, Quittung oder Rücklesen falsch
+ * @retval -EBADMSG Antwort mit falschem CRC
+ * @retval -ERANGE DRDY-Periode weicht mehr als ADC_DRDY_TOL_PPM ab: falscher Oszillator bestückt
+ * @retval andere negativer Fehler der Busschicht
  */
 int adc_start(struct adc_dev *dev, const struct adc_config *cfg);
 
-/*
- * DRDY-Periode über n_frames Perioden gegen die Zeitquelle des Busses
- * messen (Plan 4.3). 0 und *period_ns, -ENODEV (kein DRDY), -ENOTSUP
- * (Bus ohne Zeitquelle). Liest keine Rahmen; danach adc_resync().
+/**
+ * @brief DRDY-Periode gegen die Zeitquelle des Busses messen (Plan 4.3).
+ *
+ * Liest keine Rahmen; danach muss adc_resync() folgen.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[in] n_frames Messdauer in DRDY-Perioden, mindestens 1
+ * @param[out] period_ns gemessene Periode in ns
+ * @retval 0 gemessen
+ * @retval -EINVAL n_frames ist 0
+ * @retval -ENODEV kein DRDY
+ * @retval -ENOTSUP Bus ohne Zeitquelle
+ * @retval -EIO keine Flanke gezählt oder Zeit nicht fortgeschritten
  */
 int adc_drdy_period_measure(struct adc_dev *dev, uint32_t n_frames, uint32_t *period_ns);
 
-/*
- * Mit REG_CRC_EN: REGMAP_CRC neu lesen, nachdem Register geändert wurden.
- * Laut Plan setzt der ADC sonst STATUS.REG_MAP in jedem Rahmen [prüfen,
- * SBAS950B 8.3.12: Bit löscht beim Lesen von REGMAP_CRC]. Ohne reg_crc: 0.
+/**
+ * @brief REGMAP_CRC neu lesen, nachdem Register geändert wurden.
+ *
+ * Nur mit REG_CRC_EN wirksam. Laut Plan setzt der ADC sonst STATUS.REG_MAP in jedem Rahmen [prüfen,
+ * SBAS950B 8.3.12: Bit löscht beim Lesen von REGMAP_CRC].
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @return 0 (auch ohne REG_CRC_EN) oder ein Fehler wie bei adc_rreg()
  */
 int adc_regmap_refresh(struct adc_dev *dev);
 
-/* Register lesen/schreiben (WREG mit Prüfung der Quittung). -EBADMSG bei falschem CRC. */
+/**
+ * @brief Ein Register lesen.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[in] addr Registeradresse, ADS_REG_*
+ * @param[out] val Registerinhalt
+ * @return 0, -EBADMSG bei falschem CRC der Antwort, sonst Fehler der Busschicht
+ */
 int adc_rreg(struct adc_dev *dev, uint8_t addr, uint16_t *val);
+
+/**
+ * @brief Ein Register schreiben und die Quittung prüfen.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[in] addr Registeradresse, ADS_REG_*
+ * @param[in] val neuer Inhalt
+ * @return 0, -EIO bei falscher Quittung, -EBADMSG bei falschem CRC, sonst Fehler der Busschicht
+ */
 int adc_wreg(struct adc_dev *dev, uint8_t addr, uint16_t val);
 
-/* Einen Rahmen mit NULL-Befehl lesen (Messbetrieb, Stufe A) */
+/**
+ * @brief Einen Rahmen mit Messwerten lesen (NULL-Befehl; Messbetrieb, Stufe A).
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[out] rx Rahmen, wie er vom ADC kommt; prüfen mit ads_frame_check()
+ * @return 0 oder Fehler der Busschicht
+ */
 int adc_frame_read(struct adc_dev *dev, uint8_t rx[ADS_FRAME_BYTES]);
 
-/*
- * NULL-Rahmen so, wie der ADC ihn im aktuellen Modus erwartet (mit
- * Eingangs-CRC, falls aktiv). Für die Hardware-Kette (TXD-Puffer).
+/**
+ * @brief NULL-Rahmen bauen, wie der ADC ihn im aktuellen Modus erwartet.
+ *
+ * Mit Eingangs-CRC, falls es aktiv ist. Für die Hardware-Kette (TXD-Puffer).
+ *
+ * @param[in] dev Zustand des ADC
+ * @param[out] tx Sende-Rahmen
  */
 void adc_null_frame(const struct adc_dev *dev, uint8_t tx[ADS_FRAME_BYTES]);
 
-/* Kurzer SYNC-Puls und ADC_SETTLE_FRAMES Rahmen verwerfen (nach Pause oder Umschaltung) */
+/**
+ * @brief ADC neu synchronisieren: kurzer SYNC-Puls, dann ADC_SETTLE_FRAMES Rahmen verwerfen.
+ *
+ * Nötig nach jeder Pause oder Umschaltung.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @return 0, -ENODEV ohne DRDY, sonst Fehler der Busschicht
+ */
 int adc_resync(struct adc_dev *dev);
 
-/*
- * ADC in Standby (Zustand LAGER, Plan 4.9) bzw. zurück. Prüft die Quittung
- * im nächsten Rahmen (= Befehlswort [prüfen, SBAS950B Tabelle der Befehle]).
- * Vorher die Erfassung stoppen; nach adc_wakeup() mit adc_resync() oder
- * acq_start() neu aufsetzen. X1 schaltet der Aufrufer (adc_clock_off()).
- * 0, -EIO (falsche Quittung), -EBADMSG (CRC), Busfehler.
+/**
+ * @brief ADC in den Stromsparmodus STANDBY schicken (AKKU_LEER, LAGER; Plan 4.9).
+ *
+ * Prüft die Quittung im nächsten Rahmen (= Befehlswort [prüfen, SBAS950B Tabelle der Befehle]).
+ * Vorher die Erfassung stoppen. X1 schaltet der Aufrufer mit adc_clock_off().
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @return 0, -EIO bei falscher Quittung, -EBADMSG bei falschem CRC, sonst Fehler der Busschicht
  */
 int adc_standby(struct adc_dev *dev);
+
+/**
+ * @brief ADC aus STANDBY zurückholen.
+ *
+ * X1 muss laufen. Danach mit adc_resync() oder acq_start() neu aufsetzen.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @return wie adc_standby()
+ */
 int adc_wakeup(struct adc_dev *dev);
 
-/* Global-Chop (CFG.GC_EN) ein/aus, nur zur Diagnose (Plan 4.3). Mit Resync. */
+/**
+ * @brief Global-Chop (CFG.GC_EN) schalten, mit Resync. Nur zur Diagnose (Plan 4.3).
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[in] on true = an, false = aus
+ * @return 0 oder ein negativer Fehler
+ */
 int adc_gc_set(struct adc_dev *dev, bool on);
 
-/* Offset je freigegebenem Kanal über n_frames Rahmen messen; stellt den Zustand wieder her */
+/**
+ * @brief Offset und Rauschen je freigegebenem Kanal messen.
+ *
+ * Stellt den vorigen Zustand des ADC in jedem Fall wieder her. Die Erfassung muss angehalten sein.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[in] mode Art der Messung: Eingänge kurzgeschlossen, Global-Chop oder normal
+ * @param[in] n_frames Anzahl der Rahmen, mindestens 1
+ * @param[out] res Mittelwert und Rauschen in LSB, Zähler der Rahmen
+ * @return 0, -EINVAL, -EIO ohne gültigen Rahmen, sonst wie adc_resync()
+ */
 int adc_offset_measure(struct adc_dev *dev, enum adc_offset_mode mode, uint32_t n_frames,
 		       struct adc_offset *res);
 
-/* Primärstrom je LSB in nA: Nennwert (8941 nA bei Gain 1) / Gain * cal_gain */
+/**
+ * @brief Primärstrom je LSB ausrechnen.
+ *
+ * Nennwert (8941 nA bei Gain 1 [Rechnung]) / Gain * cal_gain.
+ *
+ * @param[in] gain PGA-Verstärkung, 1 bis 128
+ * @param[in] cal_gain Kalibrierfaktor, 1.0 = unkalibriert
+ * @return Strom in nA je LSB; 0 bei gain = 0
+ */
 float adc_lsb_na(uint8_t gain, float cal_gain);
 
 #endif /* NILM_ADC_H */

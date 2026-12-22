@@ -1,4 +1,6 @@
 /*
+ * Umsetzung zu ui_core.h; dort steht die Beschreibung der öffentlichen Funktionen.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -63,6 +65,13 @@ enum ui_action ui_tick(struct ui_fsm *f, int64_t now)
 	return UI_NONE;
 }
 
+/**
+ * @brief Eine Zeile wie printf füllen und mit Leerzeichen auf UI_COLS auffüllen.
+ *
+ * @param[out] row Zeile
+ * @param[in] fmt Format wie printf
+ * @param ... Werte zum Format
+ */
 static void line(char row[UI_COLS + 1u], const char *fmt, ...)
 {
 	va_list ap;
@@ -76,6 +85,13 @@ static void line(char row[UI_COLS + 1u], const char *fmt, ...)
 	row[UI_COLS] = '\0';
 }
 
+/**
+ * @brief Alter als kurzen Text ausgeben, z. B. "vor 12s".
+ *
+ * @param[out] buf Ziel
+ * @param[in] len Größe von buf in Byte
+ * @param[in] s Alter in s, negativ = nie
+ */
 static void age(char *buf, size_t len, int32_t s)
 {
 	if (s < 0) {
@@ -89,7 +105,14 @@ static void age(char *buf, size_t len, int32_t s)
 	}
 }
 
-/* 8 Zeilen "1  12.34A ######": der Balken steigt logarithmisch, 30 mA bis 30 A */
+/**
+ * @brief Seite 0: je Kanal Strom und Balken, "1  12.34A ######".
+ *
+ * Der Balken steigt logarithmisch von 30 mA bis 30 A.
+ *
+ * @param[in] d anzuzeigende Werte
+ * @param[out] out Zeilen
+ */
 static void page_current(const struct ui_data *d, char out[UI_ROWS][UI_COLS + 1u])
 {
 	for (unsigned int i = 0; i < UI_ROWS; i++) {
