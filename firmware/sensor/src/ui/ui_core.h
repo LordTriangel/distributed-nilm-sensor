@@ -37,8 +37,27 @@ struct ui_fsm {
 	int64_t last_key;
 };
 
+/**
+ * @brief Tastendruck oder Loslassen auswerten. Ein kurzer Druck auf NEXT schaltet ein oder
+ *     blättert.
+ *
+ * @param[in,out] f Zustand von Tasten und Anzeige
+ * @param[in] k Taste
+ * @param[in] down true = gedrückt, false = losgelassen
+ * @param[in] now_ms aktuelle Zeit in ms
+ * @return UI_REDRAW oder UI_NONE
+ */
 enum ui_action ui_key_event(struct ui_fsm *f, enum ui_key k, bool down, int64_t now_ms);
-/* regelmäßig aufrufen, solange die Anzeige an oder eine Taste gedrückt ist */
+
+/**
+ * @brief Zeitabhängiges auswerten: langer Druck, beide Tasten, Abschalten nach 30 s.
+ *
+ * Regelmäßig aufrufen, solange die Anzeige an oder eine Taste gedrückt ist.
+ *
+ * @param[in,out] f Zustand von Tasten und Anzeige
+ * @param[in] now_ms aktuelle Zeit in ms
+ * @return auszuführende Aktion oder UI_NONE
+ */
 enum ui_action ui_tick(struct ui_fsm *f, int64_t now_ms);
 
 struct ui_data {
@@ -59,6 +78,13 @@ struct ui_data {
 	uint32_t boot_id;
 };
 
+/**
+ * @brief Text einer Seite erzeugen.
+ *
+ * @param[in] page Seite 0 bis UI_PAGES - 1: Ströme, Funk, Zustand, Einheit
+ * @param[in] d anzuzeigende Werte
+ * @param[out] out Zeilen, mit Leerzeichen auf UI_COLS aufgefüllt
+ */
 void ui_render(uint8_t page, const struct ui_data *d, char out[UI_ROWS][UI_COLS + 1u]);
 
 #endif /* NILM_UI_CORE_H */

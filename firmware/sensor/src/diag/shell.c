@@ -27,6 +27,12 @@
 
 static struct cfg c; /* nur im Shell-Thread benutzt */
 
+/**
+ * @brief Bearbeitete Konfiguration c übernehmen und einen Fehler ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @return wie cfg_set()
+ */
 static int apply(const struct shell *sh)
 {
 	const char *why = NULL;
@@ -40,6 +46,13 @@ static int apply(const struct shell *sh)
 	return err;
 }
 
+/**
+ * @brief Kanalnummer aus einem Argument lesen; bei einem Fehler Meldung ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] s Text des Arguments
+ * @return Kanal 0 bis 7 oder -1
+ */
 static int arg_ch(const struct shell *sh, const char *s)
 {
 	char *end;
@@ -53,6 +66,15 @@ static int arg_ch(const struct shell *sh, const char *s)
 }
 
 /* ------------------------------------------------------------ cfg */
+
+/**
+ * @brief cfg show: alle Werte der Konfiguration ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv keine weiteren Argumente
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_cfg_show(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -85,6 +107,14 @@ static int cmd_cfg_show(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief cfg unit <id>: Kennung der Einheit setzen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv argv[1] = Kennung, 1 bis 65535
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_cfg_unit(const struct shell *sh, size_t argc, char **argv)
 {
 	unsigned long id = strtoul(argv[1], NULL, 0);
@@ -101,6 +131,15 @@ static int cmd_cfg_unit(const struct shell *sh, size_t argc, char **argv)
 }
 
 #if defined(CONFIG_NILM_NET)
+
+/**
+ * @brief cfg server <ipv6>: Adresse des Pi setzen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv argv[1] = IPv6-Adresse
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_cfg_server(const struct shell *sh, size_t argc, char **argv)
 {
 	otIp6Address a;
@@ -116,6 +155,14 @@ static int cmd_cfg_server(const struct shell *sh, size_t argc, char **argv)
 }
 #endif
 
+/**
+ * @brief cfg ch <k> on|raw|pga|thr|rel <wert>: einen Kanalwert setzen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv argv[1] = Kanal, argv[2] = Name des Werts, argv[3] = neuer Wert
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_cfg_ch(const struct shell *sh, size_t argc, char **argv)
 {
 	int k = arg_ch(sh, argv[1]);
@@ -146,6 +193,15 @@ static int cmd_cfg_ch(const struct shell *sh, size_t argc, char **argv)
 }
 
 /* ------------------------------------------------------------ cal */
+
+/**
+ * @brief cal ch <k> <mA_ref>: cal_gain aus 2 s Messung gegen ein Referenzgerät bestimmen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv argv[1] = Kanal, argv[2] = Referenzstrom in mA (10 bis 60000)
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_cal_ch(const struct shell *sh, size_t argc, char **argv)
 {
 	int k = arg_ch(sh, argv[1]);
@@ -185,6 +241,14 @@ static int cmd_cal_ch(const struct shell *sh, size_t argc, char **argv)
 	return apply(sh);
 }
 
+/**
+ * @brief cal gain <k> <faktor>: cal_gain direkt setzen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv argv[1] = Kanal, argv[2] = Faktor
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_cal_gain(const struct shell *sh, size_t argc, char **argv)
 {
 	int k = arg_ch(sh, argv[1]);
@@ -199,6 +263,14 @@ static int cmd_cal_gain(const struct shell *sh, size_t argc, char **argv)
 	return apply(sh);
 }
 
+/**
+ * @brief cal offset: gemessenen Offset aller stromlosen Kanäle übernehmen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv keine weiteren Argumente
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_cal_offset(const struct shell *sh, size_t argc, char **argv)
 {
 	struct det_info info;
@@ -221,6 +293,15 @@ static int cmd_cal_offset(const struct shell *sh, size_t argc, char **argv)
 }
 
 /* ------------------------------------------------------------ Zustände */
+
+/**
+ * @brief det: Zähler der Erkennung und Ströme ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv keine weiteren Argumente
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_det(const struct shell *sh, size_t argc, char **argv)
 {
 	struct det_info i;
@@ -242,6 +323,14 @@ static int cmd_det(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief store: Stand der Flash-Ringe ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv keine weiteren Argumente
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_store(const struct shell *sh, size_t argc, char **argv)
 {
 	static const char *const n[] = { "Events", "RMS", "Rohdaten" };
@@ -259,6 +348,14 @@ static int cmd_store(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief net [send]: Funkzustand ausgeben oder sofort senden.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv argv[1] = "send" (optional)
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_net(const struct shell *sh, size_t argc, char **argv)
 {
 	struct net_info n;
@@ -279,6 +376,14 @@ static int cmd_net(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief pwr [lager]: Betriebszustand ausgeben oder in LAGER abschalten.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv argv[1] = "lager" (optional)
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_pwr(const struct shell *sh, size_t argc, char **argv)
 {
 	struct pwr_info p;
@@ -299,6 +404,14 @@ static int cmd_pwr(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief reboot: Quittungsstand sichern und neu starten.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv keine weiteren Argumente
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_reboot(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(sh);

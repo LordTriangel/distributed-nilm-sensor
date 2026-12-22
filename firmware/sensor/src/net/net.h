@@ -28,22 +28,50 @@ struct net_info {
 
 #if defined(CONFIG_NILM_NET)
 
+/**
+ * @brief CoAP und Zeitabgleich öffnen und den net-Thread starten. Einmal beim Start, nach
+ *     store_init().
+ *
+ * @return 0, -ENODEV ohne OpenThread, -EIO, wenn CoAP oder UDP nicht starten
+ */
 int net_start(void);
 
-/* Datensatz und unit_id vorhanden (Zustand INBETRIEBNAHME, Plan 4.9) */
+/**
+ * @brief Prüfen, ob der Funk eingerichtet ist (Datensatz und Kennung, sonst INBETRIEBNAHME, Plan
+ *     4.9).
+ *
+ * @return true, wenn eingerichtet
+ */
 bool net_provisioned(void);
 
-/* Neue Daten in store: Sendeplanung neu entscheiden lassen */
+/**
+ * @brief Neue Daten in store melden, damit die Sendeplanung neu entscheidet.
+ */
 void net_kick(void);
-/* Status und Zeitabgleich sofort, wartende Events ohne Bündelzeit (Taste OK, Zustandswechsel) */
+
+/**
+ * @brief Status sofort senden, wartende Events ohne Bündelzeit (Taste OK, Zustandswechsel).
+ *
+ * @param[in] with_sync true = zusätzlich ein Zeitabgleich
+ */
 void net_send_now(bool with_sync);
 
-/*
- * Funk aus- oder einschalten (AKKU_LEER, LAGER). Beim Ausschalten geht
- * vorher noch ein Status hinaus, höchstens timeout_ms lang versucht.
+/**
+ * @brief Funk ein- oder ausschalten (AKKU_LEER, LAGER).
+ *
+ * Beim Ausschalten geht vorher noch ein Status hinaus. Blockiert, bis der net-Thread den Funk
+ * abgeschaltet hat (begrenzt).
+ *
+ * @param[in] on true = ein, false = aus
+ * @param[in] timeout_ms höchste Zeit für den letzten Status; nur beim Ausschalten benutzt
  */
 void net_radio(bool on, uint32_t timeout_ms);
 
+/**
+ * @brief Funkzustand und Zähler holen.
+ *
+ * @param[out] info Zustand, Zähler, Signalstärke, Zeitabgleich
+ */
 void net_info_get(struct net_info *info);
 
 #else
@@ -60,6 +88,12 @@ static inline void net_info_get(struct net_info *info)
 
 #endif
 
+/**
+ * @brief Funkzustand als Text.
+ *
+ * @param[in] s Zustand
+ * @return Text, "?" bei unbekanntem Zustand
+ */
 const char *net_state_str(enum net_state s);
 
 #endif /* NILM_NET_H */

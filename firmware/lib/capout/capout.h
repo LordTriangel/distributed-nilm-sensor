@@ -51,14 +51,41 @@ struct capout_src {
 	uint8_t ch_off[8];
 };
 
+/**
+ * @brief Eine Zeile ausgeben.
+ *
+ * @param[in,out] ctx Zeiger, der capout_header() oder capout_data() mitgegeben wurde
+ * @param[in] line Text ohne Zeilenende
+ */
 typedef void (*capout_line_fn)(void *ctx, const char *line);
 
-/* Anzahl gesetzter Bits der Kanalmaske */
+/**
+ * @brief Gesetzte Bits einer Kanalmaske zählen.
+ *
+ * @param[in] mask Kanalmaske, Bit k = Kanal k
+ * @return Anzahl der Kanäle, 0 bis 8
+ */
 unsigned int capout_nch(uint8_t mask);
 
+/**
+ * @brief Kopfzeile "CAP HDR ..." ausgeben.
+ *
+ * @param[in] out Rückruf, der eine Zeile ausgibt
+ * @param[in,out] ctx wird unverändert an out übergeben
+ * @param[in] h Kopfdaten des Mitschnitts
+ */
 void capout_header(capout_line_fn out, void *ctx, const struct capout_hdr *h);
 
-/* Datenzeilen und Schlusszeile; Kanäle laut h->mask */
+/**
+ * @brief Datenzeilen "CAP D ..." und Schlusszeile "CAP END ..." ausgeben.
+ *
+ * Ausgegeben werden die Kanäle aus h->mask, ältester Rahmen zuerst.
+ *
+ * @param[in] out Rückruf, der eine Zeile ausgibt
+ * @param[in,out] ctx wird unverändert an out übergeben
+ * @param[in] h Kopfdaten des Mitschnitts
+ * @param[in] src Ringpuffer mit den Rohdaten
+ */
 void capout_data(capout_line_fn out, void *ctx, const struct capout_hdr *h,
 		 const struct capout_src *src);
 

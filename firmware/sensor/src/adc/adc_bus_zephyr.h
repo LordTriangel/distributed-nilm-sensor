@@ -11,23 +11,49 @@
 
 #include "adc_bus.h"
 
-/* Pins und DRDY-Interrupt einrichten; X1 bleibt aus */
+/**
+ * @brief SPI, Pins und DRDY-Interrupt einrichten. X1 bleibt aus.
+ *
+ * @return 0, -ENODEV, wenn SPI oder GPIO nicht bereit sind, sonst Fehler des GPIO-Treibers
+ */
 int adc_bus_zephyr_init(void);
+
+/**
+ * @brief Busschicht für adc_init() holen.
+ *
+ * @return Zeiger auf die einzige Instanz, immer gültig
+ */
 const struct adc_bus *adc_bus_zephyr(void);
 
-/*
- * SCLK für Stufe A ändern (nur bei angehaltener Erfassung, acq_pause).
- * Erlaubt sind 16 MHz / gerader Teiler bis 8 MHz; -EINVAL sonst.
+/**
+ * @brief SPI-Takt für Stufe A ändern. Nur bei angehaltener Erfassung (acq_pause()).
+ *
+ * @param[in] hz neuer Takt: 16 MHz / gerader Teiler, höchstens 8 MHz
+ * @return 0 oder -EINVAL bei nicht einstellbarem Takt
  */
 int adc_bus_zephyr_sclk_set(uint32_t hz);
+
+/**
+ * @brief Eingestellten SPI-Takt lesen.
+ *
+ * @return Takt in Hz
+ */
 uint32_t adc_bus_zephyr_sclk_get(void);
 
-/* DRDY-Flanken seit dem Start */
+/**
+ * @brief DRDY-Flanken seit dem Start zählen.
+ *
+ * @return Anzahl; läuft nach 2^32 über
+ */
 uint32_t adc_bus_zephyr_drdy_edges(void);
 
-/*
- * Flankenzahl und GRTC-Zeit (us) der letzten Flanke, zusammen unter
- * Interruptsperre gelesen: die Zeit gehört genau zu dieser Flanke.
+/**
+ * @brief Zahl und Zeit der letzten DRDY-Flanke zusammen lesen.
+ *
+ * Gelesen wird unter Interruptsperre: die Zeit gehört genau zu dieser Flanke.
+ *
+ * @param[out] edges Flanken seit dem Start
+ * @param[out] t_us GRTC-Zeit der letzten Flanke in us
  */
 void adc_bus_zephyr_drdy_snapshot(uint32_t *edges, uint64_t *t_us);
 

@@ -38,18 +38,30 @@ extern "C" {
 #define ACQ_T_PROC_US 11u
 #define ACQ_T_RC_US   27u
 
-/*
- * true, wenn cur - prev im Bereich nominal_us ± tol_ppm liegt. Ein Anker,
- * der nicht nach dem vorigen liegt, ist immer ungültig.
+/**
+ * @brief Abstand zweier Blockanker gegen den Sollwert prüfen.
+ *
+ * @param[in] prev_anchor_us Anker des vorigen Blocks in us
+ * @param[in] cur_anchor_us Anker dieses Blocks in us
+ * @param[in] nominal_us Sollabstand in us
+ * @param[in] tol_ppm zulässige Abweichung in ppm
+ * @return true, wenn der Abstand passt; ein Anker, der nicht nach dem vorigen liegt, ist immer
+ *     ungültig
  */
 bool acq_anchor_delta_ok(uint64_t prev_anchor_us, uint64_t cur_anchor_us,
 			 uint32_t nominal_us, uint32_t tol_ppm);
 
-/*
- * Zeit des Rahmens k (0 .. n_block-1) im Block [prev, cur] in us
- * (GRTC-Zeitbasis), Filterlaufzeit abgezogen, auf ganze us gerundet.
- * Unterlauf (sehr früh nach Start) klemmt auf 0. cur < prev, n_block = 0
- * oder k >= n_block: 0.
+/**
+ * @brief Zeit eines Rahmens zwischen zwei Blockankern ausrechnen, Filterlaufzeit abgezogen.
+ *
+ * Gerundet auf ganze us in der GRTC-Zeitbasis.
+ *
+ * @param[in] prev_anchor_us Anker des vorigen Blocks in us
+ * @param[in] cur_anchor_us Anker dieses Blocks in us
+ * @param[in] k Rahmen im Block, 0 bis n_block - 1
+ * @param[in] n_block Rahmen je Block
+ * @param[in] filter_delay_us abzuziehende Filterlaufzeit in us
+ * @return Zeit in us; 0 bei Unterlauf (sehr früh nach dem Start) oder ungültigen Argumenten
  */
 uint64_t acq_sample_time_us(uint64_t prev_anchor_us, uint64_t cur_anchor_us,
 			    uint32_t k, uint32_t n_block, uint32_t filter_delay_us);

@@ -74,12 +74,20 @@ static uint32_t result_start;
 static uint32_t result_ring;
 static bool result_valid;
 
+/**
+ * @brief Auftrag beenden und den wartenden Shell-Thread wecken.
+ */
 static void finish(void)
 {
 	atomic_set(&phase, CAP_IDLE);
 	k_sem_give(&done_sem);
 }
 
+/**
+ * @brief Rahmen zur Grundlinie vor einer Auslösung mitteln; danach beginnt der Mitschnitt.
+ *
+ * @param[in] f Rahmen vom ADC, ADS_FRAME_BYTES Byte
+ */
 static void feed_baseline(const uint8_t *f)
 {
 	if (ads_frame_crc_ok(f)) {
@@ -97,6 +105,11 @@ static void feed_baseline(const uint8_t *f)
 	atomic_set(&phase, CAP_RUN);
 }
 
+/**
+ * @brief Rahmen in den Ringpuffer schreiben und auf die Auslösung prüfen.
+ *
+ * @param[in] f Rahmen vom ADC, ADS_FRAME_BYTES Byte
+ */
 static void feed_run(const uint8_t *f)
 {
 	bool crc_ok = ads_frame_crc_ok(f);
@@ -129,6 +142,11 @@ static void feed_run(const uint8_t *f)
 	}
 }
 
+/**
+ * @brief Rahmen in die Summen für cap rms aufnehmen.
+ *
+ * @param[in] f Rahmen vom ADC, ADS_FRAME_BYTES Byte
+ */
 static void feed_rms(const uint8_t *f)
 {
 	if (!ads_frame_crc_ok(f)) {
@@ -175,7 +193,11 @@ void cap_feed(const struct acq_block *blk)
 	k_mutex_unlock(&job_lock);
 }
 
-/* Neuen Auftrag anlegen: job leeren, solange kein Verbraucher daran arbeitet */
+/**
+ * @brief Neuen Auftrag anlegen: job leeren, solange kein Verbraucher daran arbeitet.
+ *
+ * Kehrt mit gehaltener job_lock zurück; run_job() gibt sie frei.
+ */
 static void job_begin(void)
 {
 	k_mutex_lock(&job_lock, K_FOREVER);
@@ -183,7 +205,13 @@ static void job_begin(void)
 	memset(&job, 0, sizeof(job));
 }
 
-/* Auftrag starten (job_lock gehalten aus job_begin) und auf das Ende warten */
+/**
+ * @brief Auftrag starten (job_lock gehalten aus job_begin()) und auf das Ende warten.
+ *
+ * @param[in] first erste Phase: CAP_BASELINE, CAP_RUN oder CAP_RMS
+ * @param[in] timeout höchste Wartezeit
+ * @return true, wenn der Auftrag fertig wurde; sonst ist er abgebrochen
+ */
 static bool run_job(enum cap_phase first, k_timeout_t timeout)
 {
 	k_sem_reset(&done_sem);
@@ -198,6 +226,12 @@ static bool run_job(enum cap_phase first, k_timeout_t timeout)
 	return true;
 }
 
+/**
+ * @brief Prüfen, ob die Erfassung läuft; sonst Fehlermeldung ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @return true, wenn sie läuft
+ */
 static bool acq_running(const struct shell *sh)
 {
 	struct acq_stats st;
@@ -209,21 +243,51 @@ static bool acq_running(const struct shell *sh)
 	return st.running;
 }
 
+/**
+ * @brief Primärstrom je LSB bei Gain 1, unkalibriert.
+ *
+ * @return Strom in A
+ */
 static double lsb_amp(void)
 {
 	return (double)adc_lsb_na(1, 1.0f) * 1e-9;
 }
 
+/**
+ * @brief Zahl aus den Kommandoargumenten lesen, mit Vorgabewert.
+ *
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv Argumente
+ * @param[in] i Index des gewünschten Arguments
+ * @param[in] def Wert, wenn es fehlt
+ * @return gelesene Zahl (auch 0x...) oder def
+ */
 static uint32_t arg_or(size_t argc, char **argv, size_t i, uint32_t def)
 {
 	return argc > i ? (uint32_t)strtoul(argv[i], NULL, 0) : def;
 }
 
+/**
+ * @brief Dauer in Rahmen umrechnen.
+ *
+ * @param[in] ms Dauer in ms
+ * @return Anzahl der Rahmen, abgerundet
+ */
 static uint32_t frames_of_ms(uint32_t ms)
 {
 	return (uint32_t)((uint64_t)ms * 1000000u / ADC_DRDY_PERIOD_NS);
 }
 
+/**
+ * @brief cap run <ms> [maske] [mA] [vor_ms] [timeout_s]: Rohdaten mitschneiden.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv argv[1] = Dauer, argv[2] = Kanalmaske (sonst alle), argv[3] = Auslöseschwelle in
+ *     mA (sonst sofort), argv[4] = Vorlauf in ms (sonst 200), argv[5] = Wartezeit auf die Auslösung
+ *     in s (sonst 60)
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_run(const struct shell *sh, size_t argc, char **argv)
 {
 	uint32_t ms = arg_or(argc, argv, 1, 0);
@@ -296,11 +360,25 @@ static int cmd_run(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief Rückruf für capout: eine Zeile auf der Shell ausgeben.
+ *
+ * @param[in] ctx Shell (const struct shell *)
+ * @param[in] line Text ohne Zeilenende
+ */
 static void shell_line(void *ctx, const char *line)
 {
 	shell_print((const struct shell *)ctx, "%s", line);
 }
 
+/**
+ * @brief cap info: Kopfzeile des letzten Mitschnitts ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv keine weiteren Argumente
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -313,6 +391,14 @@ static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief cap out: letzten Mitschnitt als Hex-Zeilen ausgeben (tools/capture/capture.py).
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv keine weiteren Argumente
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_out(const struct shell *sh, size_t argc, char **argv)
 {
 	struct capout_src src = {
@@ -338,6 +424,15 @@ static int cmd_out(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief cap rms [ms]: AC-Effektivwert je Kanal messen und ausgeben, unkalibriert.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
+ * @param[in] argv argv[1] = Messdauer in ms (sonst 1000), gerundet auf ganze Netzperioden,
+ *     höchstens 10 s
+ * @return 0 oder ein negativer Fehler
+ */
 static int cmd_rms(const struct shell *sh, size_t argc, char **argv)
 {
 	uint32_t ms = arg_or(argc, argv, 1, 1000);

@@ -63,6 +63,14 @@ const struct adc_offset *acq_start_offset(void)
 	return &start_offset;
 }
 
+/**
+ * @brief Fertigen Block an den Verbraucher übergeben.
+ *
+ * Hat er den vorigen noch nicht abgeholt, wird dieser verworfen, denn sein Puffer wird gleich
+ * überschrieben; der neue Block trägt dann ACQ_BLK_F_OVERRUN.
+ *
+ * @param[in,out] blk fertiger Block
+ */
 static void deliver(struct acq_block *blk)
 {
 	if (k_msgq_put(&blk_q, blk, K_NO_WAIT) != 0) {
@@ -75,14 +83,20 @@ static void deliver(struct acq_block *blk)
 	stats.blocks++;
 }
 
-/* Analogteil weg: X1 aus (Plan 4.9, ANALOG_AUS) und an pwr melden */
+/**
+ * @brief Analogteil als ausgefallen behandeln: X1 aus (Plan 4.9, ANALOG_AUS), an pwr melden.
+ */
 static void analog_lost(void)
 {
 	adc_clock_off(&adc);
 	pwr_report_analog(PWR_ANALOG_OFF);
 }
 
-/* Liest Blöcke, bis eine Stopp-Anforderung kommt oder DRDY ausbleibt */
+/**
+ * @brief Rahmen lesen und als Blöcke übergeben, bis acq_stop() kommt oder DRDY ausbleibt.
+ *
+ * Fehlt eine DRDY-Flanke, wird neu synchronisiert und mit einem neuen Block weitergemacht.
+ */
 static void run(void)
 {
 	const struct adc_bus *bus = adc.bus;
@@ -138,6 +152,13 @@ static void run(void)
 	}
 }
 
+/**
+ * @brief Erfassungsthread: wartet auf go(), führt run() aus und meldet das Ende.
+ *
+ * @param[in] p1 unbenutzt
+ * @param[in] p2 unbenutzt
+ * @param[in] p3 unbenutzt
+ */
 static void acq_thread(void *p1, void *p2, void *p3)
 {
 	ARG_UNUSED(p1);
@@ -163,9 +184,12 @@ int acq_init(void)
 	return err;
 }
 
-/*
- * Thread anhalten; true, wenn er lief. Alle Wartezeiten im Thread sind
- * begrenzt (Resync höchstens 3, sonst 1 DRDY-Timeout), 1 s reicht.
+/**
+ * @brief Erfassungsthread anhalten und warten, bis er steht. Nur mit gehaltener ctl_lock.
+ *
+ * Alle Wartezeiten im Thread sind begrenzt (Resync höchstens 3, sonst 1 DRDY-Timeout), 1 s reicht.
+ *
+ * @return true, wenn die Erfassung lief
  */
 static bool halt(void)
 {
@@ -183,6 +207,9 @@ static bool halt(void)
 	return true;
 }
 
+/**
+ * @brief Erfassungsthread loslaufen lassen. Nur mit gehaltener ctl_lock und konfiguriertem ADC.
+ */
 static void go(void)
 {
 	atomic_set(&stop_req, 0);

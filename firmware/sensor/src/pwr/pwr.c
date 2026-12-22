@@ -1,4 +1,6 @@
 /*
+ * Umsetzung zu pwr.h; dort steht die Beschreibung der öffentlichen Funktionen.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -82,6 +84,12 @@ const char *pwr_analog_str(enum pwr_analog s)
 }
 
 /* ------------------------------------------------------------ Messwerte */
+
+/**
+ * @brief Akkuspannung, USB und Chiptemperatur lesen und glätten.
+ *
+ * Nach dem Ein- oder Ausstecken von USB beginnt die Glättung neu, denn das ist ein Spannungssprung.
+ */
 static void read_sensors(void)
 {
 	struct sensor_value v, usb = { 0 };
@@ -118,6 +126,13 @@ static void read_sensors(void)
 	k_spin_unlock(&lock, key);
 }
 
+/**
+ * @brief Interrupt an EH_ON: Erntezeit zählen; bei neuer Ernte einen Startversuch planen.
+ *
+ * @param[in] port GPIO-Port, unbenutzt
+ * @param[in] cb Rückruf-Eintrag, unbenutzt
+ * @param[in] pins auslösende Pins, unbenutzt
+ */
 static void eh_isr(const struct device *port, struct gpio_callback *cb, uint32_t pins)
 {
 	bool on = gpio_pin_get_dt(&eh_on) > 0;
@@ -145,6 +160,10 @@ static void eh_isr(const struct device *port, struct gpio_callback *cb, uint32_t
 }
 
 /* ------------------------------------------------------------ Zustände */
+
+/**
+ * @brief Erfassung beenden, ADC in STANDBY, X1 aus.
+ */
 static void analog_shutdown(void)
 {
 	if (acq_pause()) {
@@ -159,6 +178,11 @@ static void analog_shutdown(void)
 	acq_resume(false);
 }
 
+/**
+ * @brief Betriebszustand unter der Sperre setzen, ohne weitere Wirkung.
+ *
+ * @param[in] next neuer Zustand
+ */
 static void state_set(enum pwr_state next)
 {
 	k_spinlock_key_t key = k_spin_lock(&lock);
@@ -167,6 +191,11 @@ static void state_set(enum pwr_state next)
 	k_spin_unlock(&lock, key);
 }
 
+/**
+ * @brief In einen Betriebszustand wechseln und alles Nötige veranlassen. Tut nichts ohne Änderung.
+ *
+ * @param[in] next neuer Zustand
+ */
 static void enter(enum pwr_state next)
 {
 	enum pwr_state old = state;
@@ -191,6 +220,11 @@ static void enter(enum pwr_state next)
 	net_send_now(false);
 }
 
+/**
+ * @brief Betriebszustand aus den aktuellen Eingängen neu bestimmen.
+ *
+ * @param[in] work Workqueue-Eintrag, unbenutzt
+ */
 static void update_handler(struct k_work *work)
 {
 	struct pwr_in cur;
@@ -206,6 +240,13 @@ static void update_handler(struct k_work *work)
 	enter(pwr_next_state(state, &cur));
 }
 
+/**
+ * @brief Messwerte lesen, Zustand neu bestimmen, nächste Messung planen.
+ *
+ * Alle 60 s, bei leerem Akku alle 30 min.
+ *
+ * @param[in] work Workqueue-Eintrag, unbenutzt
+ */
 static void measure_handler(struct k_work *work)
 {
 	ARG_UNUSED(work);
@@ -215,6 +256,11 @@ static void measure_handler(struct k_work *work)
 					  state == PWR_ST_BATT_LOW ? BATT_LOW_PERIOD : MEASURE_PERIOD);
 }
 
+/**
+ * @brief Startversuch des Analogteils ausführen, außer in AKKU_LEER und LAGER.
+ *
+ * @param[in] work Workqueue-Eintrag, unbenutzt
+ */
 static void retry_handler(struct k_work *work)
 {
 	ARG_UNUSED(work);
@@ -225,6 +271,11 @@ static void retry_handler(struct k_work *work)
 	(void)start_fn(); /* meldet sein Ergebnis selbst über pwr_report_analog() */
 }
 
+/**
+ * @brief LAGER ausführen: letzter Status, alles aus, System OFF. Kehrt nicht zurück.
+ *
+ * @param[in] work Workqueue-Eintrag, unbenutzt
+ */
 static void storage_handler(struct k_work *work)
 {
 	ARG_UNUSED(work);

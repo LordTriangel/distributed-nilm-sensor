@@ -29,26 +29,61 @@
 #define FULL_SCALE         ((1 << 23) - 1)
 #define SQRT2F             1.41421356f
 
+/**
+ * @brief Abtastwerte je Block (20 ms).
+ *
+ * @param[in] d Zustand des Rechenkerns
+ * @return Anzahl
+ */
 static inline uint32_t n_block(const struct det_core *d)
 {
 	return 2u * d->r.n_half;
 }
 
+/**
+ * @brief Länge des Rohdaten-Rings bei der aktuellen Datenrate (200 ms).
+ *
+ * @param[in] d Zustand des Rechenkerns
+ * @return Anzahl der Abtastwerte
+ */
 static inline uint32_t ring_len(const struct det_core *d)
 {
 	return DET_RING_HALVES * d->r.n_half;
 }
 
+/**
+ * @brief Abtastwert aus dem Rohdaten-Ring lesen.
+ *
+ * @param[in] d Zustand des Rechenkerns
+ * @param[in] c Kanalzustand
+ * @param[in] k Abtastwert seit der letzten Lücke; höchstens ring_len() zurück
+ * @return Rohwert in LSB
+ */
 static inline int32_t raw_at(const struct det_core *d, const struct det_chan *c, uint32_t k)
 {
 	return c->ring[(d->base + k) % ring_len(d)];
 }
 
+/**
+ * @brief Effektivwert eines Halbschritts lesen (gerechnet über 20 ms).
+ *
+ * @param[in] c Kanalzustand
+ * @param[in] h Halbschritt seit der letzten Lücke; höchstens DET_HIST zurück
+ * @return Effektivwert in mA
+ */
 static inline float rms_at(const struct det_chan *c, uint32_t h)
 {
 	return c->rms[h % DET_HIST];
 }
 
+/**
+ * @brief Mittelwert über aufeinanderfolgende Effektivwerte bilden.
+ *
+ * @param[in] c Kanalzustand
+ * @param[in] from erster Halbschritt
+ * @param[in] n Anzahl der Halbschritte, mindestens 1
+ * @return Mittelwert in mA
+ */
 static float rms_mean(const struct det_chan *c, uint32_t from, uint32_t n)
 {
 	float s = 0.0f;
@@ -59,12 +94,27 @@ static float rms_mean(const struct det_chan *c, uint32_t from, uint32_t n)
 	return s / (float)n;
 }
 
+/**
+ * @brief Schwelle eines Kanals: der größere Wert aus absoluter und relativer Schwelle.
+ *
+ * @param[in] d Zustand des Rechenkerns
+ * @param[in] ch Kanal 0 bis 7
+ * @param[in] a Pegel vorher in mA
+ * @param[in] b Pegel nachher in mA
+ * @return Schwelle in mA
+ */
 static float threshold(const struct det_core *d, uint32_t ch, float a, float b)
 {
 	return fmaxf(d->p.ch[ch].thr_abs_ma, d->p.ch[ch].thr_rel * fmaxf(a, b));
 }
 
-/* Einheitenzeit des Abtastwerts k seit der letzten Lücke */
+/**
+ * @brief Einheitenzeit eines Abtastwerts aus den gespeicherten Blockankern rechnen.
+ *
+ * @param[in] d Zustand des Rechenkerns
+ * @param[in] k Abtastwert seit der letzten Lücke; höchstens DET_ANCHORS Blöcke zurück
+ * @return Zeit in us, Filterlaufzeit abgezogen
+ */
 static uint64_t time_of(const struct det_core *d, uint32_t k)
 {
 	uint32_t b = k / n_block(d);
@@ -75,6 +125,15 @@ static uint64_t time_of(const struct det_core *d, uint32_t k)
 }
 
 /* ------------------------------------------------------------ Rohdatenfenster */
+
+/**
+ * @brief Einen Abtastwert an ein Rohdatenfenster anhängen (int24, Little-Endian).
+ *
+ * Ist das Fenster danach voll, wechselt es nach DET_SLOT_FULL.
+ *
+ * @param[in,out] s Fenster im Zustand DET_SLOT_FILLING
+ * @param[in] v Rohwert in LSB
+ */
 static void slot_put(struct det_slot *s, int32_t v)
 {
 	uint8_t *p = &s->data[3u * s->n++];
@@ -87,6 +146,19 @@ static void slot_put(struct det_slot *s, int32_t v)
 	}
 }
 
+/**
+ * @brief Rohdatenfenster zu einem Übergang öffnen und die Vorgeschichte aus dem Ring kopieren.
+ *
+ * Reicht der Ring nicht bis zum Beginn zurück (langsamer Übergang), fängt das Fenster beim ältesten
+ * Wert an.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ * @param[in] ch Kanal 0 bis 7
+ * @param[in] k_start Abtastwert, an dem der Übergang beginnt
+ * @param[in] k_end Abtastwert hinter dem letzten vorhandenen
+ * @return Fenster; NULL, wenn Rohdaten aus sind, die Stundengrenze erreicht oder kein Platz frei
+ *     ist
+ */
 static struct det_slot *slot_open(struct det_core *d, uint32_t ch, uint32_t k_start, uint32_t k_end)
 {
 	struct det_chan *c = &d->ch[ch];
@@ -135,12 +207,27 @@ static struct det_slot *slot_open(struct det_core *d, uint32_t ch, uint32_t k_st
 	return NULL;
 }
 
+/**
+ * @brief Event zählen und über den Rückruf abgeben.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ * @param[in] ev fertiges Event
+ * @param[in] s zugehöriges Rohdatenfenster oder NULL
+ */
 static void emit(struct det_core *d, const struct det_event *ev, struct det_slot *s)
 {
 	d->stats.events++;
 	d->ops.event(d->ops.user, ev, s);
 }
 
+/**
+ * @brief Volles Rohdatenfenster zusammen mit seinem Event abgeben.
+ *
+ * Ab hier gehört das Fenster dem Empfänger, bis er es auf DET_SLOT_FREE setzt.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ * @param[in,out] s Fenster mit fertigem Event
+ */
 static void hand_over(struct det_core *d, struct det_slot *s)
 {
 	s->has_event = false;
@@ -149,7 +236,14 @@ static void hand_over(struct det_core *d, struct det_slot *s)
 	emit(d, &s->ev, s);
 }
 
-/* neue Abtastwerte in die offenen Fenster des Kanals; fertige mit Event abgeben */
+/**
+ * @brief Neue Abtastwerte in die offenen Fenster des Kanals füllen, fertige mit Event abgeben.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ * @param[in] ch Kanal 0 bis 7
+ * @param[in] k_from erster neuer Abtastwert
+ * @param[in] k_end Abtastwert hinter dem letzten neuen
+ */
 static void slots_feed(struct det_core *d, uint32_t ch, uint32_t k_from, uint32_t k_end)
 {
 	for (uint32_t i = 0; i < DET_SLOTS; i++) {
@@ -168,6 +262,15 @@ static void slots_feed(struct det_core *d, uint32_t ch, uint32_t k_from, uint32_
 }
 
 /* ------------------------------------------------------------ Übergang */
+
+/**
+ * @brief Während eines Übergangs Spitzenwert, Übersteuerung und CRC-Fehler verfolgen.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ * @param[in] ch Kanal 0 bis 7
+ * @param[in] k_from erster Abtastwert
+ * @param[in] k_end Abtastwert hinter dem letzten
+ */
 static void track(struct det_core *d, uint32_t ch, uint32_t k_from, uint32_t k_end)
 {
 	struct det_chan *c = &d->ch[ch];
@@ -190,6 +293,15 @@ static void track(struct det_core *d, uint32_t ch, uint32_t k_from, uint32_t k_e
 	c->i_peak = fmaxf(c->i_peak, peak * d->p.ch[ch].lsb_ma);
 }
 
+/**
+ * @brief Übergang abschließen: Endpegel bestimmen, Event bilden oder als zu klein verwerfen.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ * @param[in] ch Kanal 0 bis 7
+ * @param[in] h Halbschritt (10 ms) seit der letzten Lücke
+ * @param[in] flags zusätzliche Flags NILM_EVF_*
+ * @param[in] timeout true = ohne Beruhigung beendet, die Dauer ist dann unbekannt (DET_DUR_TIMEOUT)
+ */
 static void finish(struct det_core *d, uint32_t ch, uint32_t h, uint8_t flags, bool timeout)
 {
 	struct det_chan *c = &d->ch[ch];
@@ -236,7 +348,18 @@ static void finish(struct det_core *d, uint32_t ch, uint32_t h, uint8_t flags, b
 	}
 }
 
-/* DSC am Halbschritt h; false ohne vollständige ruhige Vorgeschichte */
+/**
+ * @brief Pegelvergleich (DSC) am Halbschritt h: Mittel der letzten w Werte gegen w Werte vor der
+ *     Lücke g.
+ *
+ * @param[in] d Zustand des Rechenkerns
+ * @param[in] ch Kanal 0 bis 7
+ * @param[in] h Halbschritt (10 ms) seit der letzten Lücke
+ * @param[out] diff Differenz nachher minus vorher in mA
+ * @param[out] pre Pegel vorher in mA
+ * @param[out] thr Schwelle für diese Pegel in mA
+ * @return false ohne vollständige ruhige Vorgeschichte; dann sind die Ausgaben nicht gesetzt
+ */
 static bool dsc(const struct det_core *d, uint32_t ch, uint32_t h, float *diff, float *pre, float *thr)
 {
 	const struct det_chan *c = &d->ch[ch];
@@ -253,6 +376,15 @@ static bool dsc(const struct det_core *d, uint32_t ch, uint32_t h, float *diff, 
 	return true;
 }
 
+/**
+ * @brief Einen Halbschritt eines laufenden Übergangs auswerten.
+ *
+ * Schließt ihn ab, wenn der Strom zur Ruhe gekommen ist oder max_trans_ms erreicht ist.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ * @param[in] ch Kanal 0 bis 7
+ * @param[in] h Halbschritt (10 ms) seit der letzten Lücke
+ */
 static void transition(struct det_core *d, uint32_t ch, uint32_t h)
 {
 	struct det_chan *c = &d->ch[ch];
@@ -287,7 +419,18 @@ static void transition(struct det_core *d, uint32_t ch, uint32_t h)
 }
 
 /* ------------------------------------------------------------ Auslösung */
-/* Beginn im Differenzsignal zur Vorperiode (Plan 4.5 Punkt 5) */
+
+/**
+ * @brief Genauen Beginn im Differenzsignal zur Vorperiode suchen (Plan 4.5 Punkt 5).
+ *
+ * @param[in] d Zustand des Rechenkerns
+ * @param[in] c Kanalzustand; best ist die erkannte Stufe
+ * @param[in] lsb Primärstrom je LSB in mA
+ * @param[in] lo erster Abtastwert des Suchbereichs
+ * @param[in] hi Abtastwert hinter dem Suchbereich
+ * @param[out] k_start gefundener Beginn
+ * @return true, wenn der Beginn gefunden wurde
+ */
 static bool find_start(const struct det_core *d, const struct det_chan *c, float lsb,
 		       uint32_t lo, uint32_t hi, uint32_t *k_start)
 {
@@ -325,6 +468,14 @@ static bool find_start(const struct det_core *d, const struct det_chan *c, float
 	return false;
 }
 
+/**
+ * @brief Übergang eröffnen: Startzeit festhalten, Messwerte nachholen, Rohdatenfenster öffnen.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ * @param[in] ch Kanal 0 bis 7
+ * @param[in] h Halbschritt (10 ms) seit der letzten Lücke
+ * @param[in] first_h erster Halbschritt, dessen Effektivwert zum Übergang zählt
+ */
 static void begin(struct det_core *d, uint32_t ch, uint32_t h, uint32_t first_h)
 {
 	struct det_chan *c = &d->ch[ch];
@@ -345,6 +496,16 @@ static void begin(struct det_core *d, uint32_t ch, uint32_t h, uint32_t first_h)
 	transition(d, ch, h);
 }
 
+/**
+ * @brief Schnelle Auslösung: Beginn suchen und den Übergang eröffnen.
+ *
+ * Ohne genauen Beginn gilt der Halbschritt der Auslösung, das Event trägt dann
+ * NILM_EVF_TIME_COARSE.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ * @param[in] ch Kanal 0 bis 7
+ * @param[in] h Halbschritt (10 ms) seit der letzten Lücke
+ */
 static void trigger(struct det_core *d, uint32_t ch, uint32_t h)
 {
 	struct det_chan *c = &d->ch[ch];
@@ -360,7 +521,13 @@ static void trigger(struct det_core *d, uint32_t ch, uint32_t h)
 	begin(d, ch, h, c->start_h + 1u < h ? c->start_h + 1u : h);
 }
 
-/* Langsamer Vergleich über 1 s für Sanftanläufe, die der DSC nicht sieht */
+/**
+ * @brief Langsamer Vergleich über 1 s für Sanftanläufe, die der DSC nicht sieht.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ * @param[in] ch Kanal 0 bis 7
+ * @param[in] h Halbschritt (10 ms) seit der letzten Lücke
+ */
 static void slow_check(struct det_core *d, uint32_t ch, uint32_t h)
 {
 	struct det_chan *c = &d->ch[ch];
@@ -393,7 +560,13 @@ static void slow_check(struct det_core *d, uint32_t ch, uint32_t h)
 	begin(d, ch, h, k);
 }
 
-/* Pegel vor und nach einer Lücke: Schalten in der Lücke bleibt nicht verborgen */
+/**
+ * @brief Pegel vor und nach einer Lücke vergleichen: Schalten in der Lücke bleibt nicht verborgen.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ * @param[in] ch Kanal 0 bis 7
+ * @param[in] h Halbschritt (10 ms) seit der letzten Lücke
+ */
 static void after_gap(struct det_core *d, uint32_t ch, uint32_t h)
 {
 	struct det_chan *c = &d->ch[ch];
@@ -416,6 +589,13 @@ static void after_gap(struct det_core *d, uint32_t ch, uint32_t h)
 	}
 }
 
+/**
+ * @brief Einen Halbschritt ohne laufenden Übergang auswerten: Auslösung suchen und bestätigen.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ * @param[in] ch Kanal 0 bis 7
+ * @param[in] h Halbschritt (10 ms) seit der letzten Lücke
+ */
 static void idle(struct det_core *d, uint32_t ch, uint32_t h)
 {
 	struct det_chan *c = &d->ch[ch];
@@ -476,6 +656,11 @@ bool det_params_ok(const struct det_params *p)
 	       (uint32_t)p->raw_pre + p->raw_post <= DET_RAW_MAX;
 }
 
+/**
+ * @brief Nach Start oder Lücke neu aufsetzen; Offset, Pegel vor der Lücke und Zähler bleiben.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ */
 static void restart(struct det_core *d)
 {
 	d->base = d->total;
@@ -521,6 +706,12 @@ bool det_core_params_set(struct det_core *d, const struct det_params *p)
 	return true;
 }
 
+/**
+ * @brief Vollständige Halbschritte seit der letzten Lücke zählen.
+ *
+ * @param[in] d Zustand des Rechenkerns
+ * @return Anzahl
+ */
 static uint32_t halves(const struct det_core *d)
 {
 	return (d->total - d->base) / d->r.n_half;
@@ -562,6 +753,14 @@ void det_core_gap(struct det_core *d)
 	restart(d);
 }
 
+/**
+ * @brief Einen Halbschritt eines Kanals rechnen: Effektivwert, 1-s-Summe, Erkennung.
+ *
+ * @param[in,out] d Zustand des Rechenkerns
+ * @param[in] ch Kanal 0 bis 7
+ * @param[in] k0 erster Abtastwert des Halbschritts seit der letzten Lücke
+ * @param[in,out] sec 1-s-Effektivwerte in mA; der Kanal wird gesetzt, wenn die Sekunde hier endet
+ */
 static void half_step(struct det_core *d, uint32_t ch, uint32_t k0, float *sec)
 {
 	struct det_chan *c = &d->ch[ch];

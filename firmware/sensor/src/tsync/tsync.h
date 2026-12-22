@@ -33,13 +33,45 @@ struct tsync {
 	uint64_t last_utc_ns;    /* Pi-Uhr in dieser Antwort (t3), nur zur Anzeige */
 };
 
+/**
+ * @brief Zeitabgleich für diesen Start beginnen.
+ *
+ * @param[out] s Zustand des Zeitabgleichs
+ * @param[in] unit_id Kennung der Einheit
+ * @param[in] boot_id Kennung dieses Starts
+ */
 void tsync_init(struct tsync *s, uint16_t unit_id, uint32_t boot_id);
 
-/* Anfrage bauen; t1_us unmittelbar vor dem Aufruf nehmen */
+/**
+ * @brief Anfrage bauen.
+ *
+ * @param[in,out] s Zustand des Zeitabgleichs
+ * @param[in] t1_us Sendezeit; unmittelbar vor dem Aufruf mit diag_now_us() nehmen
+ * @param[out] buf Zielpuffer
+ * @param[in] cap Größe des Zielpuffers in Byte
+ * @return Länge in Byte oder ein negativer Fehler NILM_PROTO_E_*
+ */
 int tsync_request(struct tsync *s, uint64_t t1_us, uint8_t *buf, size_t cap);
-/* Nachtrag am Ende der Serie: bringt t4 der letzten Antwort zum Pi; 0 = nichts zu senden */
+
+/**
+ * @brief Nachtrag am Ende der Serie bauen: bringt die Empfangszeit t4 der letzten Antwort zum Pi.
+ *
+ * @param[in,out] s Zustand des Zeitabgleichs
+ * @param[out] buf Zielpuffer
+ * @param[in] cap Größe des Zielpuffers in Byte
+ * @return Länge in Byte, 0 = nichts zu senden, negativ = Fehler NILM_PROTO_E_*
+ */
 int tsync_followup(struct tsync *s, uint8_t *buf, size_t cap);
-/* true, wenn die Antwort zu dieser Einheit und Epoche gehört und neu ist */
+
+/**
+ * @brief Antwort des Pi auswerten und ihre Empfangszeit merken.
+ *
+ * @param[in,out] s Zustand des Zeitabgleichs
+ * @param[in] buf empfangene Bytes
+ * @param[in] len Anzahl der Bytes
+ * @param[in] t4_us Empfangszeit in us
+ * @return true, wenn sie zu dieser Einheit und diesem Start gehört und neu ist
+ */
 bool tsync_response(struct tsync *s, const uint8_t *buf, size_t len, uint64_t t4_us);
 
 #endif /* NILM_TSYNC_H */

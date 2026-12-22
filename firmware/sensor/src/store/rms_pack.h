@@ -26,10 +26,37 @@ struct rms_pack {
 	uint16_t values[NILM_RMS_MAX_VALUES];
 };
 
+/**
+ * @brief Sammler leeren.
+ *
+ * @param[out] p Sammler
+ * @param[in] interval_ms Mittelungsdauer je Zeitpunkt, Vielfaches von 1000
+ */
 void rms_pack_init(struct rms_pack *p, uint16_t interval_ms);
-/* true: p->out ist zu schreiben */
+
+/**
+ * @brief Einen 1-s-Wert aufnehmen.
+ *
+ * Lücke, andere Kanalmaske oder anderes Intervall schließen die bisherige Reihe ab.
+ *
+ * @param[in,out] p Sammler
+ * @param[in] t_us Ende der Sekunde, Einheitenzeit in us
+ * @param[in] ma Effektivwert je Kanal in mA
+ * @param[in] mask freigegebene Kanäle, Bit k = Kanal k
+ * @param[in] interval_ms Mittelungsdauer je Zeitpunkt, Vielfaches von 1000
+ * @return true, wenn p->out eine fertige Reihe enthält, die zu schreiben ist
+ */
 bool rms_pack_add(struct rms_pack *p, uint64_t t_us, const uint16_t ma[NILM_N_CH], uint8_t mask,
 		  uint16_t interval_ms);
+
+/**
+ * @brief Angefangene Reihe abschließen.
+ *
+ * Ein noch unvollständiges Intervall wird verworfen.
+ *
+ * @param[in,out] p Sammler
+ * @return true, wenn p->out zu schreiben ist; false, wenn nichts gesammelt war
+ */
 bool rms_pack_flush(struct rms_pack *p);
 
 #endif /* NILM_RMS_PACK_H */

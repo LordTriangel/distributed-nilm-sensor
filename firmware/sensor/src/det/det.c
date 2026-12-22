@@ -39,6 +39,13 @@ static K_MUTEX_DEFINE(out_lock);
 static K_CONDVAR_DEFINE(sec_cond);
 static float rms_now[DET_CH], rms_sec[DET_CH];
 
+/**
+ * @brief Strom auf ganze mA runden und auf 16 Bit begrenzen.
+ *
+ * @param[in] ma Strom in mA
+ * @param[in,out] flags bekommt NILM_EVF_OVERRANGE, wenn begrenzt wurde
+ * @return Strom in mA, höchstens 65535
+ */
 static uint16_t sat16(float ma, uint8_t *flags)
 {
 	if (ma > 65535.0f) {
@@ -48,6 +55,13 @@ static uint16_t sat16(float ma, uint8_t *flags)
 	return (uint16_t)lrintf(ma);
 }
 
+/**
+ * @brief Rückruf des Rechenkerns: Event in das Protokollformat bringen und an rec geben.
+ *
+ * @param[in] user unbenutzt
+ * @param[in] e Event des Rechenkerns
+ * @param[in] slot zugehöriges Rohdatenfenster oder NULL
+ */
 static void on_event(void *user, const struct det_event *e, struct det_slot *slot)
 {
 	struct nilm_event ev = {
@@ -70,6 +84,13 @@ static void on_event(void *user, const struct det_event *e, struct det_slot *slo
 	rec_event(&ev, slot);
 }
 
+/**
+ * @brief Rückruf des Rechenkerns: 1-s-Werte an rec geben und Wartende wecken.
+ *
+ * @param[in] user unbenutzt
+ * @param[in] t_us Ende der Sekunde, Einheitenzeit in us
+ * @param[in] ma Effektivwert je Kanal in mA
+ */
 static void on_rms_1s(void *user, uint64_t t_us, const float ma[DET_CH])
 {
 	uint16_t v[DET_CH];
@@ -87,6 +108,11 @@ static void on_rms_1s(void *user, uint64_t t_us, const float ma[DET_CH])
 	k_mutex_unlock(&out_lock);
 }
 
+/**
+ * @brief Aktuelle Konfiguration holen, umrechnen und die PGA-Werte an acq geben.
+ *
+ * @param[out] p Parameter für den Rechenkern
+ */
 static void cfg_fetch(struct det_params *p)
 {
 	uint8_t gain[ADS_CHANNELS];
@@ -111,9 +137,12 @@ static void cfg_fetch(struct det_params *p)
 	acq_gain_set(gain);
 }
 
-/*
- * Neue Konfiguration übernehmen; true, wenn die Erkennung dafür neu aufsetzt. Eine andere
- * PGA-Verstärkung braucht einen Neustart des ADC.
+/**
+ * @brief Geänderte Konfiguration im laufenden Betrieb übernehmen.
+ *
+ * Eine andere PGA-Verstärkung startet den ADC neu.
+ *
+ * @return true, wenn sich Kanalwerte geändert haben und die Erkennung deshalb neu aufsetzt
  */
 static bool cfg_reload(void)
 {
@@ -140,7 +169,10 @@ static bool cfg_reload(void)
 	return ch_changed;
 }
 
-/* Startwert des Offsets: Kurzmessung beim ADC-Start, sonst der Wert aus cfg (Plan 4.3) */
+/**
+ * @brief Startwert des Offsets setzen: Kurzmessung beim ADC-Start, sonst der Wert aus cfg (Plan
+ *     4.3).
+ */
 static void offsets_init(void)
 {
 	const struct adc_offset *ofs = acq_start_offset();
@@ -154,6 +186,12 @@ static void offsets_init(void)
 	}
 }
 
+/**
+ * @brief Einen lückenlos anschließenden Block auspacken und durch den Rechenkern schicken.
+ *
+ * @param[in] blk Block von acq
+ * @param[in] prev_us Anker des Blocks davor in us
+ */
 static void process(const struct acq_block *blk, uint64_t prev_us)
 {
 	uint32_t t0 = k_cycle_get_32(), us;
@@ -176,6 +214,15 @@ static void process(const struct acq_block *blk, uint64_t prev_us)
 	k_mutex_unlock(&out_lock);
 }
 
+/**
+ * @brief Thread der Erkennung: Blöcke holen, prüfen, verarbeiten.
+ *
+ * Bei Lücken setzt er die Erkennung neu auf, bei einem Neustart des ADC die ganze Kette.
+ *
+ * @param[in] p1 unbenutzt
+ * @param[in] p2 unbenutzt
+ * @param[in] p3 unbenutzt
+ */
 static void det_thread(void *p1, void *p2, void *p3)
 {
 	uint64_t prev_us = 0;

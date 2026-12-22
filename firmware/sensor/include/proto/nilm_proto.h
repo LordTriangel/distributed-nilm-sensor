@@ -261,28 +261,161 @@ struct nilm_cfg {
 };
 
 /* ------------------------------------------------------------ Funktionen */
+
+/**
+ * @brief Paket mit Schaltereignissen (POST e) bauen.
+ *
+ * @param[in] m Inhalt des Pakets
+ * @param[out] buf Zielpuffer
+ * @param[in] cap Größe des Zielpuffers in Byte
+ * @return Länge des Pakets in Byte oder ein negativer Fehler NILM_PROTO_E_*
+ */
 int nilm_events_encode(const struct nilm_events *m, uint8_t *buf, size_t cap);
+
+/**
+ * @brief Paket mit Schaltereignissen (POST e) lesen und prüfen.
+ *
+ * @param[in] buf empfangene Bytes
+ * @param[in] len Anzahl der empfangenen Bytes
+ * @param[out] m gelesener Inhalt; bei einem Fehler unvollständig
+ * @return NILM_PROTO_OK oder ein negativer Fehler NILM_PROTO_E_*
+ */
 int nilm_events_decode(const uint8_t *buf, size_t len, struct nilm_events *m);
 
+/**
+ * @brief Paket mit Effektivwerten (POST r) bauen.
+ *
+ * @param[in] m Inhalt des Pakets
+ * @param[out] buf Zielpuffer
+ * @param[in] cap Größe des Zielpuffers in Byte
+ * @return Länge des Pakets in Byte oder ein negativer Fehler NILM_PROTO_E_*
+ */
 int nilm_rms_encode(const struct nilm_rms *m, uint8_t *buf, size_t cap);
+
+/**
+ * @brief Paket mit Effektivwerten (POST r) lesen und prüfen.
+ *
+ * @param[in] buf empfangene Bytes
+ * @param[in] len Anzahl der empfangenen Bytes
+ * @param[out] m gelesener Inhalt; bei einem Fehler unvollständig
+ * @return NILM_PROTO_OK oder ein negativer Fehler NILM_PROTO_E_*
+ */
 int nilm_rms_decode(const uint8_t *buf, size_t len, struct nilm_rms *m);
 
+/**
+ * @brief Paket mit einem Stück eines Rohdatenfensters (POST w) bauen.
+ *
+ * @param[in] m Inhalt des Pakets
+ * @param[out] buf Zielpuffer
+ * @param[in] cap Größe des Zielpuffers in Byte
+ * @return Länge des Pakets in Byte oder ein negativer Fehler NILM_PROTO_E_*
+ */
 int nilm_raw_encode(const struct nilm_raw *m, uint8_t *buf, size_t cap);
+
+/**
+ * @brief Paket mit einem Stück eines Rohdatenfensters (POST w) lesen und prüfen.
+ *
+ * @param[in] buf empfangene Bytes
+ * @param[in] len Anzahl der empfangenen Bytes
+ * @param[out] m gelesener Inhalt; bei einem Fehler unvollständig
+ * @return NILM_PROTO_OK oder ein negativer Fehler NILM_PROTO_E_*
+ */
 int nilm_raw_decode(const uint8_t *buf, size_t len, struct nilm_raw *m);
 
+/**
+ * @brief Statusmeldung (POST s) bauen.
+ *
+ * Die Kanaldaten kommen nur bei kind = NILM_ST_HELLO mit in das Paket.
+ *
+ * @param[in] m Inhalt des Pakets
+ * @param[out] buf Zielpuffer
+ * @param[in] cap Größe des Zielpuffers in Byte
+ * @return Länge des Pakets in Byte oder ein negativer Fehler NILM_PROTO_E_*
+ */
 int nilm_status_encode(const struct nilm_status *m, uint8_t *buf, size_t cap);
+
+/**
+ * @brief Statusmeldung (POST s) lesen und prüfen.
+ *
+ * @param[in] buf empfangene Bytes
+ * @param[in] len Anzahl der empfangenen Bytes
+ * @param[out] m gelesener Inhalt; bei einem Fehler unvollständig
+ * @return NILM_PROTO_OK oder ein negativer Fehler NILM_PROTO_E_*
+ */
 int nilm_status_decode(const uint8_t *buf, size_t len, struct nilm_status *m);
 
+/**
+ * @brief Quittung des Pi (Antwort auf POST) bauen.
+ *
+ * @param[in] m Inhalt des Pakets
+ * @param[out] buf Zielpuffer
+ * @param[in] cap Größe des Zielpuffers in Byte
+ * @return Länge des Pakets in Byte oder ein negativer Fehler NILM_PROTO_E_*
+ */
 int nilm_ack_encode(const struct nilm_ack *m, uint8_t *buf, size_t cap);
+
+/**
+ * @brief Quittung des Pi (Antwort auf POST) lesen.
+ *
+ * @param[in] buf empfangene Bytes
+ * @param[in] len Anzahl der empfangenen Bytes
+ * @param[out] m gelesener Inhalt; bei einem Fehler unvollständig
+ * @return NILM_PROTO_OK oder ein negativer Fehler NILM_PROTO_E_*
+ */
 int nilm_ack_decode(const uint8_t *buf, size_t len, struct nilm_ack *m);
 
+/**
+ * @brief Anfrage oder Nachtrag des Zeitabgleichs bauen.
+ *
+ * @param[in] m Inhalt des Pakets
+ * @param[out] buf Zielpuffer
+ * @param[in] cap Größe des Zielpuffers in Byte
+ * @return Länge des Pakets in Byte oder ein negativer Fehler NILM_PROTO_E_*
+ */
 int nilm_sync_req_encode(const struct nilm_sync_req *m, uint8_t *buf, size_t cap);
+
+/**
+ * @brief Anfrage oder Nachtrag des Zeitabgleichs lesen.
+ *
+ * @param[in] buf empfangene Bytes
+ * @param[in] len Anzahl der empfangenen Bytes
+ * @param[out] m gelesener Inhalt; bei einem Fehler unvollständig
+ * @return NILM_PROTO_OK oder ein negativer Fehler NILM_PROTO_E_*
+ */
 int nilm_sync_req_decode(const uint8_t *buf, size_t len, struct nilm_sync_req *m);
 
+/**
+ * @brief Antwort des Zeitabgleichs bauen.
+ *
+ * @param[in] m Inhalt des Pakets
+ * @param[out] buf Zielpuffer
+ * @param[in] cap Größe des Zielpuffers in Byte
+ * @return Länge des Pakets in Byte oder ein negativer Fehler NILM_PROTO_E_*
+ */
 int nilm_sync_resp_encode(const struct nilm_sync_resp *m, uint8_t *buf, size_t cap);
+
+/**
+ * @brief Antwort des Zeitabgleichs lesen.
+ *
+ * @param[in] buf empfangene Bytes
+ * @param[in] len Anzahl der empfangenen Bytes
+ * @param[out] m gelesener Inhalt; bei einem Fehler unvollständig
+ * @return NILM_PROTO_OK oder ein negativer Fehler NILM_PROTO_E_*
+ */
 int nilm_sync_resp_decode(const uint8_t *buf, size_t len, struct nilm_sync_resp *m);
 
-/* Die Einheit kodiert keine Konfiguration, sie empfängt sie nur. */
+/**
+ * @brief Konfiguration vom Pi (CBOR, Antwort auf GET c) lesen.
+ *
+ * Unbekannte Schlüssel werden übersprungen. Welche Felder in der Nachricht standen, sagt present je
+ * Gruppe. Ein Gegenstück zum Kodieren fehlt absichtlich: die Einheit empfängt die Konfiguration
+ * nur.
+ *
+ * @param[in] buf empfangene Bytes
+ * @param[in] len Anzahl der empfangenen Bytes
+ * @param[out] m gelesener Inhalt; bei einem Fehler unvollständig
+ * @return NILM_PROTO_OK oder ein negativer Fehler NILM_PROTO_E_*
+ */
 int nilm_cfg_decode(const uint8_t *buf, size_t len, struct nilm_cfg *m);
 
 #ifdef __cplusplus

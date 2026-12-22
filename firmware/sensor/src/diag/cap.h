@@ -9,7 +9,14 @@
 
 #include "acq.h"
 
-/* Vom Verbraucher-Thread für jeden Block aufgerufen; tut nichts ohne Auftrag */
+/**
+ * @brief Block an einen laufenden Mitschnitt geben. Vom Verbraucher-Thread für jeden Block
+ *     aufgerufen.
+ *
+ * Tut nichts, solange kein Auftrag der Shell läuft.
+ *
+ * @param[in] blk Block von acq
+ */
 void cap_feed(const struct acq_block *blk);
 
 #endif /* NILM_CAP_H */

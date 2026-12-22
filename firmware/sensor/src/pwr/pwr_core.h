@@ -42,11 +42,38 @@ struct pwr_in {
 	enum pwr_analog analog;
 };
 
+/**
+ * @brief Nächsten Betriebszustand aus den Eingängen bestimmen (Plan 4.9).
+ *
+ * @param[in] cur aktueller Zustand
+ * @param[in] in Akku, USB, Analogteil, Einrichtung
+ * @return neuer Zustand; gleich cur, wenn sich nichts ändert
+ */
 enum pwr_state pwr_next_state(enum pwr_state cur, const struct pwr_in *in);
-/* NILM_PWR_* */
+
+/**
+ * @brief Flags pwr_flags der Statusmeldung bilden.
+ *
+ * @param[in] in Akku, USB, Analogteil
+ * @return ODER der NILM_PWR_*
+ */
 uint8_t pwr_status_flags(const struct pwr_in *in);
-/* Ladestand in %; mit USB unbekannt (Akkuspannung ist dann keine Leerlaufspannung) */
+
+/**
+ * @brief Ladestand aus der Akkuspannung schätzen [Schätzung, siehe Tabelle ocv].
+ *
+ * @param[in] vbat_mv Akkuspannung in mV, 0 = nicht lesbar
+ * @param[in] vbus true, wenn USB steckt; die Spannung ist dann keine Leerlaufspannung
+ * @return Ladestand in % oder PWR_SOC_UNKNOWN
+ */
 uint8_t pwr_soc_pct(uint16_t vbat_mv, bool vbus);
+
+/**
+ * @brief Betriebszustand als Text.
+ *
+ * @param[in] s Zustand
+ * @return Text, "?" bei unbekanntem Zustand
+ */
 const char *pwr_state_str(enum pwr_state s);
 
 #endif /* NILM_PWR_CORE_H */

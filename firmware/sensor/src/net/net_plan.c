@@ -1,4 +1,6 @@
 /*
+ * Umsetzung zu net_plan.h; dort steht die Beschreibung der öffentlichen Funktionen.
+ *
  * SPDX-License-Identifier: MIT
  */
 

@@ -38,6 +38,11 @@ struct rec_item {
 K_MSGQ_DEFINE(rec_q, sizeof(struct rec_item), 32, 8);
 static atomic_t dropped;
 
+/**
+ * @brief Auftrag in die Warteschlange stellen; ist sie voll, verwerfen und zählen.
+ *
+ * @param[in] it Auftrag; wird kopiert
+ */
 static void put(const struct rec_item *it)
 {
 	if (k_msgq_put(&rec_q, it, K_NO_WAIT) != 0) {
@@ -72,6 +77,11 @@ uint32_t rec_dropped(void)
 	return (uint32_t)atomic_get(&dropped);
 }
 
+/**
+ * @brief Event speichern, vorher sein Rohdatenfenster: das Event trägt dessen Nummer.
+ *
+ * @param[in,out] it Auftrag mit Event und Fenster (oder NULL)
+ */
 static void write_event(struct rec_item *it)
 {
 	int err;
@@ -100,6 +110,13 @@ static void write_event(struct rec_item *it)
 	net_kick();
 }
 
+/**
+ * @brief Schreiber-Thread: Aufträge der Reihe nach in den Flash schreiben.
+ *
+ * @param[in] p1 unbenutzt
+ * @param[in] p2 unbenutzt
+ * @param[in] p3 unbenutzt
+ */
 static void rec_thread(void *p1, void *p2, void *p3)
 {
 	static struct rms_pack pack;

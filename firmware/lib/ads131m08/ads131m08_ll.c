@@ -1,4 +1,6 @@
 /*
+ * Umsetzung zu ads131m08_ll.h; dort steht die Beschreibung der öffentlichen Funktionen.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -22,6 +24,12 @@ uint16_t ads_crc16(const uint8_t *data, size_t len, uint16_t seed)
 	return crc;
 }
 
+/**
+ * @brief 16-bit-Wert linksbündig in ein 24-bit-Wort schreiben.
+ *
+ * @param[out] p Ziel, 3 Byte
+ * @param[in] v Wert
+ */
 static void put_word16(uint8_t *p, uint16_t v)
 {
 	p[0] = (uint8_t)(v >> 8);

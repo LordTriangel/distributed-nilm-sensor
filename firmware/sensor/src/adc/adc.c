@@ -34,6 +34,15 @@ void adc_init(struct adc_dev *dev, const struct adc_bus *bus)
 	dev->bus = bus;
 }
 
+/**
+ * @brief Sende-Rahmen bauen, mit Eingangs-CRC, falls es aktiv ist.
+ *
+ * @param[in] dev Zustand des ADC (rx_crc)
+ * @param[out] tx Sende-Rahmen
+ * @param[in] cmd Befehlswort
+ * @param[in] data Datenworte; NULL erlaubt, wenn n = 0
+ * @param[in] n Anzahl der Datenworte
+ */
 static void build(const struct adc_dev *dev, uint8_t tx[ADS_FRAME_BYTES], uint16_t cmd,
 		  const uint16_t *data, size_t n)
 {
@@ -49,6 +58,18 @@ void adc_null_frame(const struct adc_dev *dev, uint8_t tx[ADS_FRAME_BYTES])
 	build(dev, tx, ADS_CMD_NULL, NULL, 0);
 }
 
+/**
+ * @brief Einen Rahmen senden und gleichzeitig empfangen.
+ *
+ * Empfangen wird die Antwort auf den vorigen Rahmen, nicht auf diesen.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[in] cmd Befehlswort
+ * @param[in] data Datenworte; NULL erlaubt, wenn n = 0
+ * @param[in] n Anzahl der Datenworte
+ * @param[out] rx empfangener Rahmen; NULL = verwerfen
+ * @return 0 oder Fehler der Busschicht
+ */
 static int frame(struct adc_dev *dev, uint16_t cmd, const uint16_t *data, size_t n, uint8_t *rx)
 {
 	uint8_t tx[ADS_FRAME_BYTES];
@@ -63,7 +84,13 @@ int adc_frame_read(struct adc_dev *dev, uint8_t rx[ADS_FRAME_BYTES])
 	return frame(dev, ADS_CMD_NULL, NULL, 0, rx);
 }
 
-/* Antwort auf einen Befehl kommt im nächsten Rahmen (SBAS950B 8.5.1.7) */
+/**
+ * @brief Antwort auf den vorigen Befehl holen (SBAS950B 8.5.1.7: sie kommt im nächsten Rahmen).
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[out] word0 erstes Wort der Antwort: Status, Registerinhalt oder Quittung
+ * @return 0, -EBADMSG bei falschem CRC, sonst Fehler der Busschicht
+ */
 static int response(struct adc_dev *dev, uint16_t *word0)
 {
 	uint8_t rx[ADS_FRAME_BYTES];
@@ -76,6 +103,13 @@ static int response(struct adc_dev *dev, uint16_t *word0)
 	return ads_frame_crc_ok(rx) ? 0 : -EBADMSG;
 }
 
+/**
+ * @brief Antwort auf den vorigen Befehl holen und mit der erwarteten Quittung vergleichen.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[in] want erwartete Quittung
+ * @return 0, -EIO bei falscher Quittung, sonst wie response()
+ */
 static int expect_ack(struct adc_dev *dev, uint16_t want)
 {
 	uint16_t ack;
@@ -101,7 +135,13 @@ int adc_wreg(struct adc_dev *dev, uint8_t addr, uint16_t val)
 	return err ? err : expect_ack(dev, ads_ack_wreg(addr, 1));
 }
 
-/* Befehl ohne Daten, Quittung = Befehlswort (STANDBY, WAKEUP) */
+/**
+ * @brief Befehl ohne Daten senden, dessen Quittung das Befehlswort ist (STANDBY, WAKEUP).
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[in] cmd Befehlswort, ADS_CMD_*
+ * @return wie expect_ack()
+ */
 static int cmd_acked(struct adc_dev *dev, uint16_t cmd)
 {
 	int err = frame(dev, cmd, NULL, 0, NULL);
@@ -120,7 +160,13 @@ int adc_wakeup(struct adc_dev *dev)
 	return cmd_acked(dev, ADS_CMD_WAKEUP);
 }
 
-/* Antwort auf NULL ist das STATUS-Register (SBAS950B 8.6) */
+/**
+ * @brief STATUS-Register lesen; es ist die Antwort auf den NULL-Befehl (SBAS950B 8.6).
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[out] st Statuswort, Bits ADS_STATUS_*
+ * @return wie response()
+ */
 static int status_read(struct adc_dev *dev, uint16_t *st)
 {
 	int err = frame(dev, ADS_CMD_NULL, NULL, 0, NULL);
@@ -128,6 +174,14 @@ static int status_read(struct adc_dev *dev, uint16_t *st)
 	return err ? err : response(dev, st);
 }
 
+/**
+ * @brief Register lesen und mit dem Sollwert vergleichen.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[in] addr Registeradresse, ADS_REG_*
+ * @param[in] want erwarteter Inhalt
+ * @return 0, -EIO bei anderem Inhalt, sonst wie adc_rreg()
+ */
 static int reg_expect(struct adc_dev *dev, uint8_t addr, uint16_t want)
 {
 	uint16_t back;
@@ -139,6 +193,14 @@ static int reg_expect(struct adc_dev *dev, uint8_t addr, uint16_t want)
 	return back == want ? 0 : -EIO;
 }
 
+/**
+ * @brief Register schreiben und zur Kontrolle zurücklesen.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[in] addr Registeradresse, ADS_REG_*
+ * @param[in] val neuer Inhalt
+ * @return 0, -EIO, wenn etwas anderes darin steht, sonst wie adc_wreg()
+ */
 static int wreg_verify(struct adc_dev *dev, uint8_t addr, uint16_t val)
 {
 	int err = adc_wreg(dev, addr, val);
@@ -146,6 +208,12 @@ static int wreg_verify(struct adc_dev *dev, uint8_t addr, uint16_t val)
 	return err ? err : reg_expect(dev, addr, val);
 }
 
+/**
+ * @brief Auf die nächste DRDY-Flanke warten, höchstens ADC_DRDY_TIMEOUT_US.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @return 0 oder -ENODEV: kein DRDY, der Analogteil gilt als aus
+ */
 static int drdy_wait(struct adc_dev *dev)
 {
 	return dev->bus->drdy_wait(dev->bus, ADC_DRDY_TIMEOUT_US) ? -ENODEV : 0;
@@ -198,6 +266,13 @@ int adc_resync(struct adc_dev *dev)
 	return 0;
 }
 
+/**
+ * @brief Konfiguration prüfen und die Verstärkungen in Registerkodes umrechnen.
+ *
+ * @param[in] cfg zu prüfende Konfiguration
+ * @param[out] code Verstärkungskode je Kanal für ads_gain_regs()
+ * @return 0 oder -EINVAL
+ */
 static int config_check(const struct adc_config *cfg, uint8_t code[ADS_CHANNELS])
 {
 	if (cfg->ch_mask == 0) {
@@ -215,6 +290,14 @@ static int config_check(const struct adc_config *cfg, uint8_t code[ADS_CHANNELS]
 	return 0;
 }
 
+/**
+ * @brief 24-bit-Kalibrierwert in zwei Register schreiben, mit Rücklesen.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[in] msb_addr Adresse des MSB-Registers; das LSB-Register folgt direkt
+ * @param[in] v24 Kalibrierwert, untere 24 Bit
+ * @return wie wreg_verify()
+ */
 static int cal_write(struct adc_dev *dev, uint8_t msb_addr, uint32_t v24)
 {
 	uint16_t msb, lsb;
@@ -225,7 +308,12 @@ static int cal_write(struct adc_dev *dev, uint8_t msb_addr, uint32_t v24)
 	return err ? err : wreg_verify(dev, (uint8_t)(msb_addr + 1u), lsb);
 }
 
-/* Schritt 2: Reset über SYNC/RESET, danach muss das RESET-Bit stehen */
+/**
+ * @brief Startschritt 2: Reset über SYNC/RESET, danach muss das RESET-Bit stehen.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @return 0, -ENODEV ohne DRDY, -EIO ohne RESET-Bit, sonst wie response()
+ */
 static int pin_reset(struct adc_dev *dev)
 {
 	const struct adc_bus *bus = dev->bus;
@@ -246,10 +334,15 @@ static int pin_reset(struct adc_dev *dev)
 	return err;
 }
 
-/*
- * Schritt 4: MODE schreiben. Mit RX_CRC_EN verlangt der ADC das Eingangs-CRC
- * ab dem Rahmen nach dem WREG [prüfen, SBAS950B 8.5.1.10]; die Quittung wird
- * deshalb schon mit CRC abgeholt.
+/**
+ * @brief Startschritt 4: MODE schreiben und zurücklesen.
+ *
+ * Mit RX_CRC_EN verlangt der ADC das Eingangs-CRC ab dem Rahmen nach dem WREG [prüfen, SBAS950B
+ * 8.5.1.10]; die Quittung wird deshalb schon mit CRC abgeholt.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[in] cfg Konfiguration (reg_crc, rx_crc)
+ * @return wie wreg_verify()
  */
 static int mode_write(struct adc_dev *dev, const struct adc_config *cfg)
 {
@@ -319,7 +412,16 @@ int adc_drdy_period_measure(struct adc_dev *dev, uint32_t n_frames, uint32_t *pe
 	return 0;
 }
 
-/* Schritt "Datenrate prüfen" (Plan 4.3): +-1 % um 2 * OSR / f_CLKIN */
+/**
+ * @brief Datenrate prüfen (Plan 4.3): DRDY-Periode höchstens ADC_DRDY_TOL_PPM neben 2 * OSR /
+ *     f_CLKIN.
+ *
+ * Legt die gemessene Periode in dev->drdy_period_ns ab.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @return 0 (auch ohne Zeitquelle), -ERANGE bei falscher Datenrate, sonst wie
+ *     adc_drdy_period_measure()
+ */
 static int drdy_period_check(struct adc_dev *dev)
 {
 	uint32_t p = 0;
@@ -412,6 +514,14 @@ int adc_gc_set(struct adc_dev *dev, bool on)
 	return err ? err : adc_resync(dev);
 }
 
+/**
+ * @brief Rahmen lesen und Mittelwert und Standardabweichung je Kanal bilden.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[in] n_frames Anzahl der Rahmen; solche mit falschem CRC zählen nur als Fehler
+ * @param[in,out] res Ergebnis; muss vorher genullt sein
+ * @return 0, -EIO ohne gültigen Rahmen, sonst wie adc_resync()
+ */
 static int collect(struct adc_dev *dev, uint32_t n_frames, struct adc_offset *res)
 {
 	int64_t sum[ADS_CHANNELS] = { 0 };
@@ -448,6 +558,14 @@ static int collect(struct adc_dev *dev, uint32_t n_frames, struct adc_offset *re
 	return res->frames > 0 ? 0 : -EIO;
 }
 
+/**
+ * @brief Eingänge aller freigegebenen Kanäle kurzschließen oder zurückschalten, mit Resync.
+ *
+ * @param[in,out] dev Zustand des ADC
+ * @param[in] saved ursprünglicher Inhalt von CHn_CFG je Kanal
+ * @param[in] shorted true = intern kurzschließen, false = saved zurückschreiben
+ * @return 0 oder ein negativer Fehler
+ */
 static int mux_set(struct adc_dev *dev, const uint16_t saved[ADS_CHANNELS], bool shorted)
 {
 	int err = 0;

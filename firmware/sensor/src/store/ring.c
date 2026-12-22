@@ -15,16 +15,26 @@
 #define RING_VERSION 1u
 #define CRC_SEED     0xFFFFu
 
+/**
+ * @brief CRC-16 über den Kopf eines Eintrags rechnen, ohne das CRC-Feld selbst.
+ *
+ * @param[in] h Kopf
+ * @return Prüfsumme; Startwert für die Nutzdaten
+ */
 static uint16_t hdr_crc(const struct ring_hdr *h)
 {
 	return crc16_itu_t(CRC_SEED, (const uint8_t *)h, offsetof(struct ring_hdr, crc));
 }
 
-/*
- * Nächster lesbarer Eintrag ab *loc (Kopie der Position). fcb_getnext()
- * verschiebt die Position auch bei Fehlern und kann nach einem
- * unterbrochenen Rotieren 0 ohne neuen Eintrag liefern, deshalb die Prüfung
- * auf Fortschritt.
+/**
+ * @brief Zum nächsten lesbaren Eintrag hinter e->loc gehen, quittiert oder nicht.
+ *
+ * fcb_getnext() verschiebt die Position auch bei Fehlern und kann nach einem unterbrochenen
+ * Rotieren 0 ohne neuen Eintrag liefern, deshalb die Prüfung auf Fortschritt.
+ *
+ * @param[in,out] r Ring
+ * @param[in,out] e Position; danach Lage und Kopf des Eintrags
+ * @return 0 oder -ENOENT am Ende
  */
 static int next_entry(struct ring *r, struct ring_entry *e)
 {
@@ -47,6 +57,13 @@ static int next_entry(struct ring *r, struct ring_entry *e)
 	}
 }
 
+/**
+ * @brief Ring vollständig löschen und leer neu anlegen.
+ *
+ * @param[in,out] r Ring
+ * @param[in] area_id Flash-Partition
+ * @return 0 oder Fehler des Flash-Treibers
+ */
 static int format(struct ring *r, uint8_t area_id)
 {
 	const struct flash_area *fa;
@@ -142,7 +159,12 @@ bool ring_verify(struct ring *r, const struct ring_entry *e)
 	return crc == e->hdr.crc;
 }
 
-/* Ältesten Sektor löschen; was darin unquittiert war, ist verloren */
+/**
+ * @brief Ältesten Sektor löschen; was darin unquittiert war, ist verloren und wird gezählt.
+ *
+ * @param[in,out] r Ring
+ * @return 0 oder Fehler des Flash-Treibers
+ */
 static int rotate(struct ring *r)
 {
 	struct flash_sector *old = r->fcb.f_oldest;

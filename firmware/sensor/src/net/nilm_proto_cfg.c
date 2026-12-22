@@ -27,6 +27,13 @@ struct head {
 	uint64_t val; /* bei Gleitkomma das Bitmuster */
 };
 
+/**
+ * @brief Kopf eines CBOR-Elements lesen (Typ und Wert oder Länge).
+ *
+ * @param[in,out] r Lesezustand; wird hinter das Gelesene gestellt
+ * @param[out] h Typ, Zusatz und Wert
+ * @return NILM_PROTO_OK oder ein negativer Fehler
+ */
 static int rd_head(struct rd *r, struct head *h)
 {
 	unsigned int n;
@@ -55,6 +62,13 @@ static int rd_head(struct rd *r, struct head *h)
 	return NILM_PROTO_OK;
 }
 
+/**
+ * @brief Ein CBOR-Element beliebiger Art überspringen, auch verschachtelt.
+ *
+ * @param[in,out] r Lesezustand; wird hinter das Gelesene gestellt
+ * @param[in] depth aktuelle Verschachtelungstiefe, höchstens CBOR_MAX_DEPTH - 1
+ * @return NILM_PROTO_OK oder ein negativer Fehler
+ */
 static int rd_skip(struct rd *r, int depth)
 {
 	struct head h;
@@ -93,6 +107,14 @@ static int rd_skip(struct rd *r, int depth)
 	}
 }
 
+/**
+ * @brief CBOR-Kopf lesen, der von einem bestimmten Typ sein muss.
+ *
+ * @param[in,out] r Lesezustand; wird hinter das Gelesene gestellt
+ * @param[in] major erwarteter Haupttyp: 0 Zahl, 4 Feld, 5 Abbildung
+ * @param[out] val Wert oder Anzahl der Elemente
+ * @return NILM_PROTO_OK oder ein negativer Fehler
+ */
 static int rd_expect(struct rd *r, uint8_t major, uint64_t *val)
 {
 	struct head h;
@@ -159,6 +181,14 @@ static const struct fdesc op_fields[] = {
 
 #define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
 
+/**
+ * @brief Einen Zahlenwert lesen, prüfen und in eine Struktur schreiben.
+ *
+ * @param[in,out] r Lesezustand; wird hinter das Gelesene gestellt
+ * @param[in] d Beschreibung des Felds: Lage, Typ, zulässiger Bereich
+ * @param[out] base Anfang der Struktur
+ * @return NILM_PROTO_OK oder ein negativer Fehler
+ */
 static int rd_field(struct rd *r, const struct fdesc *d, uint8_t *base)
 {
 	struct head h;
@@ -212,8 +242,17 @@ static int rd_field(struct rd *r, const struct fdesc *d, uint8_t *base)
 	return NILM_PROTO_OK;
 }
 
-/* Liest eine Abbildung {Schlüssel: Wert} in eine Gruppe; das erste Byte der
- * Gruppe ist immer die Maske present.
+/**
+ * @brief Eine Abbildung {Schlüssel: Wert} in eine Gruppe lesen.
+ *
+ * Das erste Byte der Gruppe ist immer die Maske present; für jeden gelesenen Schlüssel wird dort
+ * das Bit gesetzt. Unbekannte Schlüssel werden übersprungen.
+ *
+ * @param[in,out] r Lesezustand; wird hinter das Gelesene gestellt
+ * @param[in] fd Feldtabelle, Index = CBOR-Schlüssel
+ * @param[in] nf Anzahl der Einträge in fd
+ * @param[in,out] base Anfang der Gruppe
+ * @return NILM_PROTO_OK oder ein negativer Fehler
  */
 static int rd_group(struct rd *r, const struct fdesc *fd, size_t nf, uint8_t *base)
 {
@@ -249,6 +288,13 @@ _Static_assert(offsetof(struct nilm_cfg_ch, present) == 0 &&
 
 static const struct fdesc ver_field = U16(struct nilm_cfg, cfg_ver);
 
+/**
+ * @brief Liste der Kanaleinträge lesen.
+ *
+ * @param[in,out] r Lesezustand; wird hinter das Gelesene gestellt
+ * @param[in,out] m Konfiguration; gefüllt werden n_channels und channels
+ * @return NILM_PROTO_OK oder ein negativer Fehler
+ */
 static int rd_channels(struct rd *r, struct nilm_cfg *m)
 {
 	uint64_t n;

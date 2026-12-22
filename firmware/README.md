@@ -99,6 +99,26 @@ Bewusste Festlegungen, die sich am Gerät noch bewähren müssen [prüfen]:
 - Prüfeingang P1.00 nur im Labor-Build; er erzeugt ein Pseudo-Event mit `det` = 255, das der Pi nicht auswertet.
 - Erfassung Stufe B (DMA-Kette ohne CPU) fehlt, bis `acqtest/` auf der Hardware gelaufen ist. Bis dahin wacht die CPU bei jeder Abtastung auf, der Energiebedarf ist entsprechend höher.
 
+## Funktionsköpfe
+
+Jede Funktion hat einen Kopf im Doxygen-Format. VS Code, Antigravity und CLion zeigen ihn an, wenn der Mauszeiger auf dem Aufruf steht.
+
+```c
+/**
+ * @brief Was die Funktion tut, in einem Satz.
+ *
+ * Bei Bedarf: Voraussetzungen, Thread oder Interrupt, Nebenwirkungen.
+ *
+ * @param[in] ms Eingang, mit Einheit
+ * @param[out] info Ausgang, wird beschrieben
+ * @return 0 oder negativer Fehlercode
+ */
+```
+
+- Öffentliche Funktionen: Kopf an der Deklaration in der `.h`, nicht noch einmal in der `.c`.
+- `static`-Funktionen: Kopf direkt über der Definition in der `.c`.
+- `@param[in,out]` für Zeiger, die gelesen und geändert werden.
+
 ## Modultests (ohne Hardware)
 
 ```

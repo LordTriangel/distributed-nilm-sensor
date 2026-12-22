@@ -39,6 +39,9 @@ static const struct gpio_dt_spec leds[] = {
 	GPIO_DT_SPEC_GET(DT_NODELABEL(blue_led), gpios),
 };
 
+/**
+ * @brief RGB-LED des XIAO ausschalten.
+ */
 static void leds_off(void)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(leds); i++) {
@@ -49,6 +52,9 @@ static void leds_off(void)
 	}
 }
 
+/**
+ * @brief Zähler der Module als eine Zeile loggen.
+ */
 static void log_stats(void)
 {
 	struct store_stats ss;
@@ -64,6 +70,11 @@ static void log_stats(void)
 		ss.next[STORE_EV] - 1u - ss.ack[STORE_EV], di.max_us);
 }
 
+/**
+ * @brief Module in der Reihenfolge der Abhängigkeiten starten, danach jede Minute Zähler loggen.
+ *
+ * @return kehrt nicht zurück
+ */
 int main(void)
 {
 	int err;

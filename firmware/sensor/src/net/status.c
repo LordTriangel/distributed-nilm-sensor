@@ -1,4 +1,6 @@
 /*
+ * Umsetzung zu status.h; dort steht die Beschreibung der öffentlichen Funktionen.
+ *
  * SPDX-License-Identifier: MIT
  */
 

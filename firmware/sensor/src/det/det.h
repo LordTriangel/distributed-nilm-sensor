@@ -14,6 +14,10 @@
 
 #include "det_core.h"
 
+/**
+ * @brief Rechenkern mit der Konfiguration aus cfg anlegen und den Thread starten. Einmal beim
+ *     Start.
+ */
 void det_start(void);
 
 struct det_info {
@@ -23,12 +27,27 @@ struct det_info {
 	float offset[DET_CH];  /* LSB */
 };
 
+/**
+ * @brief Zähler und Offsets der Erkennung kopieren.
+ *
+ * @param[out] info Zähler, längste Rechenzeit, Offset je Kanal
+ */
 void det_info_get(struct det_info *info);
 
-/* Laufende 20-ms-Effektivwerte in mA (Anzeige) */
+/**
+ * @brief Laufende 20-ms-Effektivwerte holen (Anzeige).
+ *
+ * @param[out] ma Strom je Kanal in mA; 0 bei gesperrtem Kanal
+ */
 void det_rms_get(float ma[DET_CH]);
 
-/* Auf den nächsten vollständigen 1-s-Wert warten (Kalibrierung); -EAGAIN ohne Messbetrieb */
+/**
+ * @brief Auf den nächsten vollständigen 1-s-Wert warten (Kalibrierung).
+ *
+ * @param[out] ma Effektivwert je Kanal in mA; nur bei Rückgabe 0 gesetzt
+ * @param[in] timeout höchste Wartezeit
+ * @return 0 oder -EAGAIN, wenn keiner kam (kein Messbetrieb)
+ */
 int det_rms_1s_wait(float ma[DET_CH], k_timeout_t timeout);
 
 #endif /* NILM_DET_H */

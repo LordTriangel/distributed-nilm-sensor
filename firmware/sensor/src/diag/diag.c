@@ -1,4 +1,6 @@
 /*
+ * Umsetzung zu diag.h; dort steht die Beschreibung der öffentlichen Funktionen.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -28,6 +30,12 @@ static bool wdt_ready;
 static uint32_t boot_id;
 static uint8_t reason;
 
+/**
+ * @brief Bits von hwinfo in den Neustartgrund laut FORMAT.md 6 umsetzen.
+ *
+ * @param[in] cause ODER der RESET_*-Bits
+ * @return Kode 1 bis 7; 0 = unbekannt
+ */
 static uint8_t map_reason(uint32_t cause)
 {
 	/* Reihenfolge: das Aussagekräftigste zuerst, die Bits sammeln sich an */
@@ -123,6 +131,15 @@ void diag_wdt_suspend(enum diag_wdt ch)
 static const struct gpio_dt_spec trig = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), trig_gpios);
 static struct gpio_callback trig_cb;
 
+/**
+ * @brief Interrupt am Prüfeingang: Pseudo-Event mit det = DIAG_DET_TRIGGER erzeugen.
+ *
+ * Flanken innerhalb von TRIG_MIN_US gelten als Prellen und zählen nicht.
+ *
+ * @param[in] port GPIO-Port, unbenutzt
+ * @param[in] cb Rückruf-Eintrag, unbenutzt
+ * @param[in] pins auslösende Pins, unbenutzt
+ */
 static void trig_isr(const struct device *port, struct gpio_callback *cb, uint32_t pins)
 {
 	static uint64_t last;

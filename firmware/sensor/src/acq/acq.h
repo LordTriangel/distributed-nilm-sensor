@@ -61,67 +61,132 @@ struct acq_stats {
 	bool running;
 };
 
+/**
+ * @brief SPI, Pins und ADC-Zustand vorbereiten. Einmal beim Start, vor acq_start().
+ *
+ * @return 0 oder Fehler von adc_bus_zephyr_init()
+ */
 int acq_init(void);
 
-/*
- * Startsequenz (adc_start), Offset-Kurzmessung, dann Erfassung. Rückgabe wie
- * adc_start(): -ENODEV = kein DRDY (Analogteil aus, X1 wird wieder
- * abgeschaltet), -EIO = digitaler Fehler, -ERANGE = DRDY-Periode passt nicht
- * zur Build-Konfiguration. Meldet das Ergebnis selbst an pwr.
+/**
+ * @brief Erfassung (neu) starten: adc_start(), Offset-Kurzmessung, dann Blöcke liefern.
+ *
+ * Läuft die Erfassung schon, wird sie vorher angehalten. Das Ergebnis meldet die Funktion selbst an
+ * pwr. Blockiert bis etwa 1 s.
+ *
+ * @retval 0 Erfassung läuft
+ * @retval -ENODEV kein DRDY: Analogteil aus, X1 wird wieder abgeschaltet
+ * @retval -ERANGE DRDY-Periode passt nicht zur Build-Konfiguration
+ * @retval andere digitaler Fehler, siehe adc_start()
  */
 int acq_start(void);
+
+/**
+ * @brief Erfassung anhalten. X1 und ADC bleiben an.
+ */
 void acq_stop(void);
 
-/* PGA-Verstärkung je Kanal für den nächsten acq_start() (aus cfg) */
+/**
+ * @brief PGA-Verstärkungen für den nächsten acq_start() vormerken (aus cfg).
+ *
+ * @param[in] gain Verstärkung je Kanal: 1, 2, 4 ... 128
+ */
 void acq_gain_set(const uint8_t gain[ADS_CHANNELS]);
 
-/*
- * Erfassung anhalten und den ADC für Registerzugriffe der Shell sperren.
- * acq_pause() liefert true, wenn die Erfassung lief, und hält die Sperre,
- * bis acq_resume() sie freigibt (auch ein Startversuch von pwr wartet so
- * lange). Jedes acq_pause() braucht genau ein acq_resume(). Beim
- * Fortsetzen synchronisiert der Erfassungsthread den ADC neu.
+/**
+ * @brief Erfassung anhalten und den ADC für Registerzugriffe sperren.
+ *
+ * Hält die Sperre, bis acq_resume() sie freigibt; auch ein Startversuch von pwr wartet so lange.
+ * Jedes acq_pause() braucht genau ein acq_resume() im selben Thread.
+ *
+ * @return true, wenn die Erfassung lief; diesen Wert an acq_resume() geben
  */
 bool acq_pause(void);
+
+/**
+ * @brief Sperre von acq_pause() freigeben und die Erfassung bei Bedarf fortsetzen.
+ *
+ * Beim Fortsetzen synchronisiert der Erfassungsthread den ADC neu.
+ *
+ * @param[in] was_running true = Erfassung fortsetzen (Rückgabewert von acq_pause())
+ */
 void acq_resume(bool was_running);
 
-/* ADC-Zugriff nur zwischen acq_pause() und acq_resume() */
+/**
+ * @brief ADC-Zustand holen. Zugriffe nur zwischen acq_pause() und acq_resume().
+ *
+ * @return Zeiger auf die einzige Instanz
+ */
 struct adc_dev *acq_adc(void);
 
-/*
- * Nächsten Block holen. p_data bleibt gültig, bis der nächste Block fertig
- * ist (eine Blockdauer nach der Übergabe; zwei Puffer wie in Stufe B).
+/**
+ * @brief Nächsten Block mit ADC_N_BLOCK Rahmen holen; wartet, wenn keiner da ist.
+ *
+ * blk->p_data bleibt gültig, bis der nächste Block fertig ist (eine Blockdauer nach der Übergabe;
+ * zwei Puffer wie in Stufe B).
+ *
+ * @param[out] blk Block mit Nummer, Anker, Flags und Zeiger auf die Rohdaten
+ * @param[in] timeout höchste Wartezeit, z. B. K_MSEC(1000)
+ * @return 0, -EAGAIN nach Ablauf der Zeit, -ENOMSG mit K_NO_WAIT ohne Block
  */
 int acq_block_get(struct acq_block *blk, k_timeout_t timeout);
 
-/*
- * Rahmen eines Blocks prüfen (CRC, Statusbits) und zählen; ODER aller
- * ADS_CHK_*. *n_crc (darf NULL sein) = Rahmen mit falschem Ausgangs-CRC.
- * Ein Block ohne RESET-Bit und mit mindestens einem gültigen Rahmen setzt
- * den Zähler von acq_recover() zurück.
+/**
+ * @brief Alle Rahmen eines Blocks prüfen (CRC, Statusbits) und zählen.
+ *
+ * Ein Block ohne RESET-Bit und mit mindestens einem gültigen Rahmen setzt den Zähler von
+ * acq_recover() zurück.
+ *
+ * @param[in] blk Block aus acq_block_get()
+ * @param[out] n_crc Anzahl der Rahmen mit falschem Ausgangs-CRC; NULL erlaubt
+ * @return ODER aller ADS_CHK_* des Blocks, 0 = alles in Ordnung
  */
 uint32_t acq_block_check(const struct acq_block *blk, uint32_t *n_crc);
 
-/*
- * Reaktion des Verbrauchers auf RESET-Bit (ADC neu gestartet) oder einen
- * Block ohne gültigen Rahmen (Plan 4.3, 4.9): Kette neu aufbauen
- * (acq_start). Nach ACQ_RECOVER_MAX Neuaufbauten ohne brauchbaren Block
- * dazwischen: Erfassung stoppen, X1 aus, pwr meldet ANALOG_AUS; kein
- * Neustart-Kreislauf (F-SE-09). Rückgabe von acq_start() bzw. -ENODEV.
- */
+/* Neuaufbauten ohne brauchbaren Block dazwischen, danach ANALOG_AUS (acq_recover()) */
 #define ACQ_RECOVER_MAX 3
+
+/**
+ * @brief Kette neu aufbauen, wenn der ADC neu gestartet hat oder kein Rahmen brauchbar war.
+ *
+ * Der Verbraucher ruft sie beim RESET-Bit oder bei einem Block ohne gültigen Rahmen auf (Plan 4.3,
+ * 4.9). Nach ACQ_RECOVER_MAX Neuaufbauten ohne brauchbaren Block dazwischen: Erfassung stoppen, X1
+ * aus, pwr meldet ANALOG_AUS; kein Neustart-Kreislauf (F-SE-09).
+ *
+ * @return Ergebnis von acq_start() oder -ENODEV, wenn aufgegeben wurde
+ */
 int acq_recover(void);
 
+/**
+ * @brief Zähler der Erfassung kopieren.
+ *
+ * @param[out] st Zähler seit dem Einschalten und ob die Erfassung läuft
+ */
 void acq_stats_get(struct acq_stats *st);
 
-/* Ankerabstand zweier aufeinanderfolgender Blöcke: ADC_BLOCK_US ± 0,5 % (Plan 4.4) */
+/**
+ * @brief Prüfen, ob ein Block zeitlich direkt an den vorigen anschließt.
+ *
+ * Ankerabstand ADC_BLOCK_US ± 0,5 % (Plan 4.4).
+ *
+ * @param[in] prev_anchor_us Anker des vorigen Blocks in us
+ * @param[in] blk aktueller Block
+ * @return true, wenn keine Lücke dazwischen liegt
+ */
 static inline bool acq_block_delta_ok(uint64_t prev_anchor_us, const struct acq_block *blk)
 {
 	return blk->anchor_ok &&
 	       acq_anchor_delta_ok(prev_anchor_us, blk->anchor_us, ADC_BLOCK_US, ACQ_ANCHOR_TOL_PPM);
 }
 
-/* Zeit des Rahmens k im Block, Filterlaufzeit abgezogen (Plan 4.4, 7.2) */
+/**
+ * @brief Zeit eines Rahmens im Block ausrechnen, Filterlaufzeit abgezogen (Plan 4.4, 7.2).
+ *
+ * @param[in] prev_anchor_us Anker des vorigen Blocks in us
+ * @param[in] blk aktueller Block
+ * @param[in] k Rahmen im Block, 0 bis ADC_N_BLOCK - 1
+ * @return Einheitenzeit in us
+ */
 static inline uint64_t acq_frame_time_us(uint64_t prev_anchor_us, const struct acq_block *blk,
 					 uint32_t k)
 {
@@ -129,7 +194,11 @@ static inline uint64_t acq_frame_time_us(uint64_t prev_anchor_us, const struct a
 				  ACQ_FILTER_DELAY_US);
 }
 
-/* Ergebnis der Offset-Kurzmessung beim letzten Start (frames = 0: keine) */
+/**
+ * @brief Ergebnis der Offset-Kurzmessung beim letzten Start holen.
+ *
+ * @return Messergebnis; frames = 0 heißt: keine Messung
+ */
 const struct adc_offset *acq_start_offset(void);
 
 #endif /* NILM_ACQ_H */

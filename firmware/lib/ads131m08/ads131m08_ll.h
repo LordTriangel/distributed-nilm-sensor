@@ -144,79 +144,166 @@
  */
 #define ADS_GCAL_UNITY 0x800000u
 
-/* RREG: 101a aaaa annn nnnn, n = Anzahl - 1 */
+/**
+ * @brief Befehlswort RREG (Register lesen) bilden: 101a aaaa annn nnnn.
+ *
+ * @param[in] addr erste Registeradresse, ADS_REG_*
+ * @param[in] count Anzahl der Register ab addr, mindestens 1
+ * @return Befehlswort für ads_frame_build()
+ */
 static inline uint16_t ads_cmd_rreg(uint8_t addr, uint8_t count)
 {
 	return (uint16_t)(0xA000u | ((addr & 0x3Fu) << 7) | ((count - 1u) & 0x7Fu));
 }
 
-/* WREG: 011a aaaa annn nnnn */
+/**
+ * @brief Befehlswort WREG (Register schreiben) bilden: 011a aaaa annn nnnn.
+ *
+ * @param[in] addr erste Registeradresse, ADS_REG_*
+ * @param[in] count Anzahl der Register ab addr, mindestens 1
+ * @return Befehlswort für ads_frame_build()
+ */
 static inline uint16_t ads_cmd_wreg(uint8_t addr, uint8_t count)
 {
 	return (uint16_t)(0x6000u | ((addr & 0x3Fu) << 7) | ((count - 1u) & 0x7Fu));
 }
 
-/* Quittung auf WREG: 010a aaaa ammm mmmm */
+/**
+ * @brief Quittung, die der ADC auf ein WREG zurückgibt: 010a aaaa ammm mmmm.
+ *
+ * @param[in] addr erste Registeradresse des WREG
+ * @param[in] count Anzahl der geschriebenen Register
+ * @return erwartetes Antwortwort im nächsten Rahmen
+ */
 static inline uint16_t ads_ack_wreg(uint8_t addr, uint8_t count)
 {
 	return (uint16_t)(0x4000u | ((addr & 0x3Fu) << 7) | ((count - 1u) & 0x7Fu));
 }
 
-/* ID gültig: 0x28xx (Bits 15:12 = 0010, CHANCNT = 8) [belegt, Einheit 01: 0x2801] */
+/**
+ * @brief Prüfen, ob ein ID-Register zu einem ADS131M08 gehört.
+ *
+ * Gültig ist 0x28xx (Bits 15:12 = 0010, CHANCNT = 8) [belegt, Einheit 01: 0x2801].
+ *
+ * @param[in] id gelesener Inhalt von ADS_REG_ID
+ * @return true, wenn die ID passt
+ */
 static inline bool ads_id_valid(uint16_t id)
 {
 	return (id & 0xFF00u) == 0x2800u;
 }
 
-/* CRC-16/CCITT, Polynom 0x1021, MSB zuerst, ohne Spiegelung */
+/**
+ * @brief CRC-16/CCITT rechnen: Polynom 0x1021, MSB zuerst, ohne Spiegelung.
+ *
+ * @param[in] data Bytes, über die gerechnet wird
+ * @param[in] len Anzahl der Bytes
+ * @param[in] seed Startwert (ADS131M08: 0xFFFF) oder Ergebnis des vorigen Teilstücks
+ * @return Prüfsumme
+ */
 uint16_t ads_crc16(const uint8_t *data, size_t len, uint16_t seed);
 
-/*
- * Rahmen aufbauen: Befehlswort, danach `n` 16-bit-Datenworte (WREG),
- * jeweils linksbündig im 24-bit-Wort; Rest mit 0 gefüllt.
- * Eingangs-CRC ist nach Reset aus (RX_CRC_EN = 0), daher kein CRC-Wort.
+/**
+ * @brief Sende-Rahmen aufbauen: Befehlswort, dann n Datenworte (WREG), Rest 0.
+ *
+ * Jedes 16-bit-Wort steht linksbündig im 24-bit-Wort. Ohne Eingangs-CRC, denn das ist nach einem
+ * Reset aus (RX_CRC_EN = 0).
+ *
+ * @param[out] frame fertiger Rahmen, ADS_FRAME_BYTES Byte
+ * @param[in] cmd Befehlswort, ADS_CMD_* oder ads_cmd_rreg() / ads_cmd_wreg()
+ * @param[in] data Datenworte; NULL erlaubt, wenn n = 0
+ * @param[in] n Anzahl der Datenworte
  */
 void ads_frame_build(uint8_t frame[ADS_FRAME_BYTES], uint16_t cmd,
 		     const uint16_t *data, size_t n);
 
-/*
- * Wie ads_frame_build(), dazu das Eingangs-CRC (RX_CRC_EN = 1) im Wort nach
- * Befehl und Daten, gerechnet über alle Bytes dieser 1 + n Worte
- * einschließlich der Füllbytes [prüfen, SBAS950B 8.3.12/8.5.1.10; ungeprüft
- * auf Einheit 01].
+/**
+ * @brief Wie ads_frame_build(), dazu das Eingangs-CRC (RX_CRC_EN = 1).
+ *
+ * Das CRC steht im Wort nach Befehl und Daten, gerechnet über alle Bytes dieser 1 + n Worte
+ * einschließlich der Füllbytes [prüfen, SBAS950B 8.3.12/8.5.1.10; ungeprüft auf Einheit 01].
+ *
+ * @param[out] frame fertiger Rahmen, ADS_FRAME_BYTES Byte
+ * @param[in] cmd Befehlswort
+ * @param[in] data Datenworte; NULL erlaubt, wenn n = 0
+ * @param[in] n Anzahl der Datenworte, höchstens 8
  */
 void ads_frame_build_crc(uint8_t frame[ADS_FRAME_BYTES], uint16_t cmd,
 			 const uint16_t *data, size_t n);
 
-/* Wort `idx` (0..9) als 24-bit-Wert */
+/**
+ * @brief Ein Wort des Rahmens als 24-bit-Wert lesen.
+ *
+ * @param[in] frame Rahmen mit ADS_FRAME_BYTES Byte
+ * @param[in] idx Wort 0 bis 9: 0 = Status/Antwort, 1 bis 8 = Kanäle, 9 = CRC
+ * @return Wert in den unteren 24 Bit
+ */
 uint32_t ads_word(const uint8_t frame[ADS_FRAME_BYTES], unsigned int idx);
 
-/* Oberste 16 bit eines Worts: Status, Registerinhalt, Quittung */
+/**
+ * @brief Oberste 16 Bit eines Worts lesen: Status, Registerinhalt oder Quittung.
+ *
+ * @param[in] frame Rahmen mit ADS_FRAME_BYTES Byte
+ * @param[in] idx Wort 0 bis 9
+ * @return 16-bit-Inhalt
+ */
 static inline uint16_t ads_word16(const uint8_t frame[ADS_FRAME_BYTES], unsigned int idx)
 {
 	return (uint16_t)(ads_word(frame, idx) >> 8);
 }
 
-/* Kanalwert k (0..7), vorzeichenrichtig */
+/**
+ * @brief Messwert eines Kanals lesen.
+ *
+ * @param[in] frame Rahmen mit ADS_FRAME_BYTES Byte
+ * @param[in] k Kanal 0 bis 7
+ * @return Messwert in LSB, vorzeichenrichtig
+ */
 int32_t ads_channel(const uint8_t frame[ADS_FRAME_BYTES], unsigned int k);
 
-/*
- * Ausgangs-CRC prüfen: CRC über Wort 0..8 muss den oberen 16 bit von
- * Wort 9 entsprechen [belegt, SBAS950B 8.3.12: der CRC deckt alle Worte des
- * Rahmens ab, einschließlich Füllbits].
+/**
+ * @brief Ausgangs-CRC eines empfangenen Rahmens prüfen.
+ *
+ * Das CRC über Wort 0 bis 8 muss den oberen 16 Bit von Wort 9 entsprechen [belegt, SBAS950B 8.3.12:
+ * es deckt alle Worte des Rahmens ab, einschließlich Füllbits].
+ *
+ * @param[in] frame Rahmen mit ADS_FRAME_BYTES Byte
+ * @return true, wenn der Rahmen unverfälscht ist
  */
 bool ads_frame_crc_ok(const uint8_t frame[ADS_FRAME_BYTES]);
 
-/* OSR (128 ... 16384, Zweierpotenz) -> Feldwert 0..7, sonst -1 */
+/**
+ * @brief Überabtastrate (OSR) in den Feldwert des CLOCK-Registers umrechnen.
+ *
+ * @param[in] osr 128 bis 16384, Zweierpotenz
+ * @return Feldwert 0 bis 7; -1, wenn es die OSR nicht gibt
+ */
 int ads_osr_code(uint32_t osr);
 
-/* PGA-Gain (1, 2, 4 ... 128) -> Kode 0..7, sonst -1 */
+/**
+ * @brief PGA-Verstärkung in den Kode der GAIN-Register umrechnen.
+ *
+ * @param[in] gain 1, 2, 4 ... 128
+ * @return Kode 0 bis 7; -1, wenn es die Verstärkung nicht gibt
+ */
 int ads_gain_code(uint32_t gain);
 
-/* GAIN1 (CH0..3) und GAIN2 (CH4..7) aus den Kodes je Kanal */
+/**
+ * @brief Inhalt von GAIN1 und GAIN2 aus den Kodes der acht Kanäle bilden.
+ *
+ * @param[in] code Kode je Kanal aus ads_gain_code()
+ * @param[out] gain1 Registerwert für CH0 bis CH3
+ * @param[out] gain2 Registerwert für CH4 bis CH7
+ */
 void ads_gain_regs(const uint8_t code[ADS_CHANNELS], uint16_t *gain1, uint16_t *gain2);
 
-/* 24-bit-Kalibrierwert (OCAL, GCAL) auf die Register MSB/LSB aufteilen */
+/**
+ * @brief 24-bit-Kalibrierwert (OCAL, GCAL) auf die Register MSB und LSB aufteilen.
+ *
+ * @param[in] v24 Kalibrierwert in den unteren 24 Bit
+ * @param[out] msb Inhalt von *_MSB
+ * @param[out] lsb Inhalt von *_LSB
+ */
 static inline void ads_cal24_split(uint32_t v24, uint16_t *msb, uint16_t *lsb)
 {
 	*msb = (uint16_t)((v24 >> 8) & 0xFFFFu);
@@ -235,6 +322,16 @@ static inline void ads_cal24_split(uint32_t v24, uint16_t *msb, uint16_t *lsb)
 #define ADS_CHK_DRDY    (1u << 5) /* nicht alle freigegebenen Kanäle neu */
 #define ADS_CHK_CLIP    (1u << 6) /* ein Kanal am Rand des 24-bit-Bereichs */
 
+/**
+ * @brief Empfangenen Rahmen im Messbetrieb prüfen: CRC, Statusbits, Übersteuerung.
+ *
+ * Ist das Ausgangs-CRC falsch, kommt nur ADS_CHK_CRC zurück, denn Statuswort und Werte sind dann
+ * nicht verlässlich.
+ *
+ * @param[in] frame Rahmen mit ADS_FRAME_BYTES Byte
+ * @param[in] ch_mask freigegebene Kanäle, Bit k = Kanal k
+ * @return ODER der zutreffenden ADS_CHK_*, 0 = alles in Ordnung
+ */
 uint32_t ads_frame_check(const uint8_t frame[ADS_FRAME_BYTES], uint8_t ch_mask);
 
 /* 1 LSB in Nanovolt bei Gain 1: 1,2 V / 2^23 = 143,05 nV */
