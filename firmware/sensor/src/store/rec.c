@@ -159,10 +159,14 @@ static void rec_thread(void *p1, void *p2, void *p3)
 	}
 }
 
-K_THREAD_DEFINE(rec_tid, REC_STACK, rec_thread, NULL, NULL, NULL, REC_PRIORITY, K_FP_REGS,
-		SYS_FOREVER_MS);
+K_THREAD_STACK_DEFINE(rec_stack, REC_STACK);
+static struct k_thread rec_tcb;
 
 void rec_start(void)
 {
-	k_thread_start(rec_tid);
+	k_tid_t tid = k_thread_create(&rec_tcb, rec_stack, K_THREAD_STACK_SIZEOF(rec_stack),
+				      rec_thread, NULL, NULL, NULL, REC_PRIORITY, K_FP_REGS,
+				      K_NO_WAIT);
+
+	(void)k_thread_name_set(tid, "rec");
 }

@@ -66,7 +66,7 @@ In der Cloud gebaut und getestet, **nichts davon lief bisher auf der Hardware od
 | `pwr`, `diag`, `ui` | 🔶 | ztest `logic`; Akkuschwellen und Ladezustand sind Schätzwerte |
 | `nilm-proc` 6.5, Export, Überwachung, Sicherung | 🔶 | `pi/tests/test_prep.py` |
 | `nilm-chan`, nur messend | 🔶 | `pi/tests/test_chan.py` gegen nachgebildetes `ot-ctl` |
-| Funktionsköpfe (Doxygen) in `sensor/` und `lib/`, Code vereinfacht | 🔶 | 22.12.: ztest 133/133, `pytest tools` 59, Feld-Build 298 608 B FLASH / 165 128 B RAM, Labor-Build 403 548 B / 489 568 B; nicht auf Hardware gelaufen |
+| Funktionsköpfe (Doxygen) in `sensor/` und `lib/`, Code vereinfacht | 🔶 | 22.12.: PR #13; ztest 133/133, `pytest tools` 59, Feld-Build 298 704 B FLASH / 165 128 B RAM, Labor-Build 403 644 B / 489 568 B; nicht auf Hardware gelaufen |
 | `acq` Stufe B | ⬜ | wartet auf T-ACQ-0 auf der Hardware |
 
 ## Erkenntnisse und Abweichungen vom Plan

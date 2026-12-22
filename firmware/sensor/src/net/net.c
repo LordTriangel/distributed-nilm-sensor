@@ -821,11 +821,13 @@ static void net_thread(void *p1, void *p2, void *p3)
 	}
 }
 
-K_THREAD_DEFINE(net_tid, NET_STACK, net_thread, NULL, NULL, NULL, NET_PRIORITY, 0, SYS_FOREVER_MS);
+static K_THREAD_STACK_DEFINE(net_stack, NET_STACK);
+static struct k_thread net_tcb;
 
 int net_start(void)
 {
 	otSockAddr local = { .mPort = 0 };
+	k_tid_t tid;
 	otError e;
 
 	cfg_get(&cfg);
@@ -851,7 +853,9 @@ int net_start(void)
 	}
 	(void)openthread_state_changed_callback_register(&state_cb);
 	atomic_set(&provisioned, has_dataset());
-	k_thread_start(net_tid);
+	tid = k_thread_create(&net_tcb, net_stack, K_THREAD_STACK_SIZEOF(net_stack), net_thread, NULL,
+			      NULL, NULL, NET_PRIORITY, 0, K_NO_WAIT);
+	(void)k_thread_name_set(tid, "net");
 	return 0;
 }
 
@@ -899,13 +903,14 @@ void net_radio(bool on, uint32_t timeout_ms)
 void net_info_get(struct net_info *info)
 {
 	otRouterInfo parent;
-	uint64_t now = diag_now_us();
+	uint64_t now;
 
 	*info = st;
 	if (ot == NULL) {
 		return;
 	}
 	openthread_mutex_lock();
+	now = diag_now_us(); /* erst mit Sperre: sonst kann last_ok_us jünger sein als now */
 	info->mac_retry = otLinkGetCounters(ot)->mTxRetry;
 	info->cca_fail = otLinkGetCounters(ot)->mTxErrCca;
 	info->rloc16 = otThreadGetRloc16(ot);

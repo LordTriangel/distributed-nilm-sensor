@@ -173,7 +173,8 @@ void cap_feed(const struct acq_block *blk)
 		return; /* Normalfall ohne Auftrag: keine Sperre */
 	}
 	k_mutex_lock(&job_lock, K_FOREVER);
-	for (uint32_t i = 0; i < ADC_N_BLOCK; i++) {
+	/* finish() setzt CAP_IDLE: Auftrag fertig, der Rest des Blocks wird nicht mehr gebraucht */
+	for (uint32_t i = 0; i < ADC_N_BLOCK && atomic_get(&phase) != CAP_IDLE; i++) {
 		const uint8_t *f = &blk->p_data[i * ADS_FRAME_BYTES];
 
 		switch (atomic_get(&phase)) {
@@ -187,7 +188,7 @@ void cap_feed(const struct acq_block *blk)
 			feed_rms(f);
 			break;
 		default:
-			break; /* Auftrag fertig, Rest des Blocks überspringen */
+			break;
 		}
 	}
 	k_mutex_unlock(&job_lock);

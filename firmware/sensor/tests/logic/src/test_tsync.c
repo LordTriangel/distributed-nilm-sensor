@@ -66,6 +66,8 @@ ZTEST(tsync, test_foreign_stale_and_duplicate_answers)
 	zassert_false(answer(0xABCD, 1, 260), "doppelt");
 	zassert_false(answer(0xABCD, 0, 270), "überholt");
 	zassert_equal(s.prev_t4_us, 250);
+	zassert_equal(s.last_ok_us, 250);
+	zassert_equal(s.last_utc_ns, 2, "t3 der letzten gültigen Antwort");
 	zassert_false(tsync_response(&s, buf, 10, 300), "abgeschnitten");
 	zassert_equal(s.answered, 1);
 }

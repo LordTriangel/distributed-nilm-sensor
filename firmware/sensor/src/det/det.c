@@ -119,13 +119,15 @@ static void cfg_fetch(struct det_params *p)
 
 	cfg_seen = cfg_gen();
 	cfg_get(&cfg);
-	*p = (struct det_params){
-		.w = cfg.det.w_half, .g = cfg.det.gap_half,
-		.rest_ma = cfg.det.rest_ma, .rest_rel = cfg.det.rest_permille / 1000.0f,
-		.max_trans_ms = cfg.det.max_trans_ms,
-		.raw_pre = cfg.raw.pre_samples, .raw_post = cfg.raw.post_samples,
-		.raw_max_per_hour = cfg.raw.max_per_hour,
-	};
+	det_params_default(p, 0.0f);
+	p->w = cfg.det.w_half;
+	p->g = cfg.det.gap_half;
+	p->rest_ma = cfg.det.rest_ma;
+	p->rest_rel = cfg.det.rest_permille / 1000.0f;
+	p->max_trans_ms = cfg.det.max_trans_ms;
+	p->raw_pre = cfg.raw.pre_samples;
+	p->raw_post = cfg.raw.post_samples;
+	p->raw_max_per_hour = cfg.raw.max_per_hour;
 	for (uint32_t i = 0; i < DET_CH; i++) {
 		p->ch[i].enabled = cfg.ch[i].enabled;
 		p->ch[i].raw_enabled = cfg.ch[i].raw_enabled;
@@ -293,8 +295,8 @@ static void det_thread(void *p1, void *p2, void *p3)
 	}
 }
 
-K_THREAD_DEFINE(det_tid, DET_STACK, det_thread, NULL, NULL, NULL, DET_PRIORITY, K_FP_REGS,
-		SYS_FOREVER_MS);
+K_THREAD_STACK_DEFINE(det_stack, DET_STACK);
+static struct k_thread det_tcb;
 
 void det_start(void)
 {
@@ -306,10 +308,13 @@ void det_start(void)
 	};
 	static const struct det_ops ops = { .event = on_event, .rms_1s = on_rms_1s };
 	struct det_params p;
+	k_tid_t tid;
 
 	cfg_fetch(&p);
 	det_core_init(&core, &raster, &p, &ops);
-	k_thread_start(det_tid);
+	tid = k_thread_create(&det_tcb, det_stack, K_THREAD_STACK_SIZEOF(det_stack), det_thread, NULL,
+			      NULL, NULL, DET_PRIORITY, K_FP_REGS, K_NO_WAIT);
+	(void)k_thread_name_set(tid, "det");
 }
 
 void det_info_get(struct det_info *info)

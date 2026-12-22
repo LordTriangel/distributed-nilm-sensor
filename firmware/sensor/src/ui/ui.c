@@ -278,15 +278,19 @@ static void ui_thread(void *p1, void *p2, void *p3)
 	}
 }
 
-K_THREAD_DEFINE(ui_tid, UI_STACK, ui_thread, NULL, NULL, NULL, UI_PRIORITY, K_FP_REGS,
-		SYS_FOREVER_MS);
+K_THREAD_STACK_DEFINE(ui_stack, UI_STACK);
+static struct k_thread ui_tcb;
 
 void ui_start(void)
 {
+	k_tid_t tid;
+
 	if (!device_is_ready(i2c) || !device_is_ready(vdd)) {
 		LOG_ERR("I2C oder Lastschalter des OLED nicht bereit");
 		return;
 	}
 	(void)pm_device_action_run(i2c, PM_DEVICE_ACTION_SUSPEND);
-	k_thread_start(ui_tid);
+	tid = k_thread_create(&ui_tcb, ui_stack, K_THREAD_STACK_SIZEOF(ui_stack), ui_thread, NULL,
+			      NULL, NULL, UI_PRIORITY, K_FP_REGS, K_NO_WAIT);
+	(void)k_thread_name_set(tid, "ui");
 }

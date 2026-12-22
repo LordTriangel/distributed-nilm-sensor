@@ -133,4 +133,5 @@ void cfg_merge(struct cfg *c, const struct nilm_cfg *m, uint8_t adc_mode)
 	TAKE(&c->op, &m->op, 4, bundle_ms);
 	TAKE(&c->op, &m->op, 5, status_interval_s);
 	TAKE(&c->op, &m->op, 6, max_payload);
+#undef TAKE
 }
