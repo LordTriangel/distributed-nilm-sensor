@@ -101,10 +101,10 @@ uint32_t bu_drdy_total(void)
 
 uint32_t bu_expected_drdy_ns(void)
 {
-	/* Periode = 2 * OSR / f_CLKIN (f_MOD = f_CLKIN / 2), OSR 1024 nach Reset */
+	/* Periode = 2 * OSR / f_CLKIN (f_MOD = f_CLKIN / 2), OSR aus Kconfig */
 	uint32_t f = bu_clkout_active() ? CONFIG_BRINGUP_CLKOUT_HZ : CONFIG_BRINGUP_ADC_CLK_HZ;
 
-	return (uint32_t)(2048ull * 1000000000ull / f);
+	return (uint32_t)(2ull * CONFIG_BRINGUP_ADC_OSR * 1000000000ull / f);
 }
 
 static int cmd_drdy(const struct shell *sh, size_t argc, char **argv)

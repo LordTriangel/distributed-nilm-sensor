@@ -67,6 +67,15 @@ int bu_clkout_set(bool on);
 /* --- bu_power.c --- */
 int bu_power_read(int32_t *vbat_mv, int32_t *ibat_ua, int32_t *temp_dc, int32_t *status);
 
+/*
+ * CLOCK-Register aus Kconfig: alle Kanäle, XTAL_DIS (CLKIN von X1), OSR, PWR.
+ * OSR-Kode = log2(OSR / 128), also 1024 -> 3 (wie ADS_CLOCK_OSR_1024).
+ * Standard (OSR 1024, HR) ergibt 0xFF8E wie bisher.
+ */
+#define BU_OSR_CODE (__builtin_ctz(CONFIG_BRINGUP_ADC_OSR) - 7)
+#define BU_ADS_CLOCK ((uint16_t)(ADS_CLOCK_CH_ALL | ADS_CLOCK_XTAL_DIS | \
+		      (BU_OSR_CODE << ADS_CLOCK_OSR_POS) | CONFIG_BRINGUP_ADC_PWR))
+
 /* Erwartete DRDY-Periode in ns, abhängig vom aktiven Takt (OSR 1024) */
 uint32_t bu_expected_drdy_ns(void);
 
