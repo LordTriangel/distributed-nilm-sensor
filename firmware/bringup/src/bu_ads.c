@@ -111,19 +111,23 @@ int bu_ads_pin_reset(void)
  * Kanälen, XTAL_DIS, OSR 1024, HR; zurücklesen; kurzer SYNC-Puls; zwei
  * Rahmen verwerfen (FIFO mit zwei Werten, SBAS950B 8.5.1.9.1).
  */
+BUILD_ASSERT((CONFIG_BRINGUP_ADC_OSR & (CONFIG_BRINGUP_ADC_OSR - 1)) == 0 &&
+	     CONFIG_BRINGUP_ADC_OSR >= 128 && CONFIG_BRINGUP_ADC_OSR <= 16384,
+	     "BRINGUP_ADC_OSR muss 128 ... 16384 und eine Zweierpotenz sein");
+
 int bu_ads_configure(void)
 {
 	uint16_t v;
 	int err;
 
 	err = bu_ads_wreg(ADS_REG_MODE, ADS_MODE_BRINGUP);
-	err = err ? err : bu_ads_wreg(ADS_REG_CLOCK, ADS_CLOCK_BRINGUP);
+	err = err ? err : bu_ads_wreg(ADS_REG_CLOCK, BU_ADS_CLOCK);
 	err = err ? err : bu_ads_rreg(ADS_REG_MODE, &v);
 	if (!err && v != ADS_MODE_BRINGUP) {
 		return -EIO;
 	}
 	err = err ? err : bu_ads_rreg(ADS_REG_CLOCK, &v);
-	if (!err && v != ADS_CLOCK_BRINGUP) {
+	if (!err && v != BU_ADS_CLOCK) {
 		return -EIO;
 	}
 	if (err) {
@@ -274,7 +278,7 @@ static int cmd_init(const struct shell *sh, size_t argc, char **argv)
 	int err = bu_ads_configure();
 
 	shell_print(sh, "Konfiguration MODE=0x%04x CLOCK=0x%04x: %s", ADS_MODE_BRINGUP,
-		    ADS_CLOCK_BRINGUP, err ? "FEHLER" : "ok");
+		    BU_ADS_CLOCK, err ? "FEHLER" : "ok");
 	return err;
 }
 

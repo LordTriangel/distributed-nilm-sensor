@@ -11,6 +11,22 @@ config BRINGUP_ADC_CLK_HZ
 	  Bestückter Oszillator X1. 8192000 = HR-Modus (E1). Daraus folgt die
 	  erwartete DRDY-Periode 2 * OSR / f = 250 us bei OSR 1024.
 
+config BRINGUP_ADC_OSR
+	int "Überabtastung (OSR) des ADS131M08"
+	default 1024
+	help
+	  128, 256, 512, 1024 ... 16384. Datenrate = f_CLKIN / (2 * OSR):
+	  8,192 MHz / OSR 1024 = 4 kSPS (HR), 4,096 MHz / OSR 512 = 4 kSPS (LP).
+
+config BRINGUP_ADC_PWR
+	int "Leistungsmodus des ADS131M08 (0 = VLP, 1 = LP, 2 = HR)"
+	default 2
+	range 0 2
+	help
+	  Muss zum Takt passen: HR 8,192 MHz, LP 4,096 MHz, VLP 2,048 MHz
+	  (Nennwerte, SBAS950B). Für Einheit 02 mit 4,096 MHz:
+	  BRINGUP_ADC_CLK_HZ=4096000, BRINGUP_ADC_OSR=512, BRINGUP_ADC_PWR=1.
+
 config BRINGUP_CLKOUT_HZ
 	int "Frequenz des Ersatztakts an P1.00 in Hz"
 	default 4000000

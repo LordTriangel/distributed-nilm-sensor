@@ -13,6 +13,8 @@ west build -b sensoreinheit_rev15/nrf54lm20a/cpuapp distributed-nilm-sensor/firm
 west flash -d build/bringup --openocd C:/nordic/openocd/xpack-openocd-0.12.0-7/bin/openocd.exe
 ```
 
+Einheit mit 4,096-MHz-Oszillator (LP-Modus, OSR 512, ebenfalls 4 kSPS): beim Bauen `-- -DEXTRA_CONF_FILE=lp4096.conf` anhängen. `bu info` zeigt dann `X1 Soll 4096000 Hz` und `DRDY Soll 250000 ns`, `bu ads init` meldet `CLOCK=0xff89`.
+
 Konsole wie beim Sensor-Build: COM-Port des XIAO, 115200 Baud.
 
 ## Tests (ohne Hardware)
