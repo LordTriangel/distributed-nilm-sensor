@@ -11,9 +11,9 @@ Legende: ✅ erledigt · 🔶 begonnen / teilweise · ⬜ offen
 | **M0 Grundgerüst** | 22.11.2026 | 🔶 Firmware-Seite fertig, Pi/OTBR offen |
 | M1 ADC an Einheit 01 (Plan v1.4) | KW 1/2027 | 🔶 Bring-Up 19.12. belegt, `adc`/`acq` Stufe A geschrieben (ungetestet) |
 | M2 Hardware-Kette und Zeit | siehe Plan v1.4, 11 | 🔶 Minimalprogramm `firmware/acqtest/` (T-ACQ-0) geschrieben, ungetestet |
-| M3 Erkennung und Speicher | 10.01.2027 | ⬜ |
+| M3 Erkennung und Speicher | 10.01.2027 | 🔶 Referenz und C-Fassung, Flash-Ringe geschrieben und modulgetestet, nicht auf Hardware (22.12.) |
 | M4 Gesamtkette | siehe Plan v1.4, 11 | 🔶 Protokoll v1 mit Testvektoren, Pi-Paket `nilm` (pytest grün), auf dem Pi nicht erprobt |
-| M5 Betrieb und Energie | 07.02.2027 | ⬜ |
+| M5 Betrieb und Energie | 07.02.2027 | 🔶 Betriebszustände, Watchdog, OLED geschrieben (22.12.), Strommessung offen |
 | M6 Nachweise und Feldtest | 07.03.2027 | ⬜ |
 | M7 Auswertung | 31.03.2027 | ⬜ |
 
@@ -52,6 +52,21 @@ Termine und Arbeitspakete nach Softwareplan v1.4, Abschnitt 11.1 (Arbeitsordner)
 | AP5 Protokoll v1 `proto/FORMAT.md`, 48 Testvektoren, C- und Python-Codec | ✅ | 20.12. | Commit `64b6852`; ztest proto 2/2, Host-Test 48/48 (ASan/UBSan), pytest |
 | AP6 Pi-Paket `nilm` (Schema, ingest, timed, Uhrmodell, CLI, systemd), `tools/unit_sim.py` | 🔶 | 20.12. | Commit `64b6852`; `cd pi && pytest` 82 passed (inkl. Ende-zu-Ende mit Simulator); auf dem Pi nicht installiert, `nilm-proc` 6.5 und Export offen |
 | `capture.py --prefix bu cap\|cap\|acq` | ✅ | 20.12. | Commit `4ee003b`; pytest tools/capture/tests 11/11 |
+
+## M3/M4/M5: übrige Module (Stand 22.12.2026, Zweig `claude/project-thread-326nf7`)
+
+In der Cloud gebaut und getestet, **nichts davon lief bisher auf der Hardware oder auf dem Pi**. Prüfstand: Firmware 133 Testfälle auf native_sim/native/64, `pi` 106 Tests, `tools` 59 Tests, alle grün. Feld-Build 298 784 B FLASH / 165 120 B RAM, Labor-Build 403 740 B / 489 560 B (93,6 % RAM).
+
+| Schritt | Status | Beleg / Notiz |
+|---|---|---|
+| AP7 Referenzdetektor `tools/detector/` mit künstlichen Lasten | ✅ | `tools/detector/tests/`; mit echten Mitschnitten noch nicht geprüft |
+| `det` in C | 🔶 | `test_c_vs_ref.py`: gleiche Events wie die Referenz bei 4000 und 3906,25 SPS |
+| `store` Flash-Ringe, `cfg` Konfiguration | 🔶 | ztest `store` (auch Stromausfall beim Schreiben), `cfg` |
+| `net`, `tsync` (Thread-SED, CoAP, Zeitabgleich) | 🔶 | Paketbildung und Ablauf in ztest `logic`; Funkbetrieb nicht erprobt |
+| `pwr`, `diag`, `ui` | 🔶 | ztest `logic`; Akkuschwellen und Ladezustand sind Schätzwerte |
+| `nilm-proc` 6.5, Export, Überwachung, Sicherung | 🔶 | `pi/tests/test_prep.py` |
+| `nilm-chan`, nur messend | 🔶 | `pi/tests/test_chan.py` gegen nachgebildetes `ot-ctl` |
+| `acq` Stufe B | ⬜ | wartet auf T-ACQ-0 auf der Hardware |
 
 ## Erkenntnisse und Abweichungen vom Plan
 

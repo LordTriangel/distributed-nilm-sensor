@@ -51,6 +51,7 @@ static struct acq_stats stats;
 static atomic_t stop_req;
 static atomic_t recover_cnt;
 static volatile bool running;
+static uint8_t gains[ADS_CHANNELS] = { 1, 1, 1, 1, 1, 1, 1, 1 };
 
 struct adc_dev *acq_adc(void)
 {
@@ -202,6 +203,7 @@ int acq_start(void)
 	k_mutex_lock(&ctl_lock, K_FOREVER);
 	(void)halt();
 	adc_config_default(&cfg);
+	memcpy(cfg.gain, gains, sizeof(cfg.gain));
 	err = adc_start(&adc, &cfg);
 	memset(&start_offset, 0, sizeof(start_offset));
 	if (!err && CONFIG_NILM_ADC_OFFSET_MS > 0) {
@@ -231,6 +233,13 @@ int acq_start(void)
 		pwr_report_analog(err ? PWR_ANALOG_FAULT : PWR_ANALOG_OK);
 	}
 	return err;
+}
+
+void acq_gain_set(const uint8_t gain[ADS_CHANNELS])
+{
+	k_mutex_lock(&ctl_lock, K_FOREVER);
+	memcpy(gains, gain, sizeof(gains));
+	k_mutex_unlock(&ctl_lock);
 }
 
 void acq_stop(void)

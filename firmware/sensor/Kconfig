@@ -5,9 +5,10 @@ mainmenu "NILM-Sensoreinheit"
 menu "NILM-Sensoreinheit"
 
 rsource "src/adc/Kconfig"
+rsource "src/cfg/Kconfig"
 
 config NILM_LAB
-	bool "Labor-Build: Shell-Kommandos adc, acq, cap, pwr"
+	bool "Labor-Build: Shell-Kommandos der Module und Mitschnitt"
 	depends on SHELL
 	help
 	  Wird in prj_lab.conf gesetzt (Softwareplan 4.1, 4.11).
@@ -15,18 +16,40 @@ config NILM_LAB
 config NILM_CAP_BUF_KB
 	int "RAM-Puffer für 'cap run' in KiB"
 	depends on NILM_LAB
-	default 384
+	default 300
 	help
-	  384 KiB reichen für 4 s mit 8 Kanälen oder 32 s mit einem Kanal bei
-	  4 kSPS (3 Byte je Kanal und Rahmen), wie in der Bring-Up-Firmware.
+	  300 KiB reichen für 3,2 s mit 8 Kanälen oder 25 s mit einem Kanal bei
+	  4 kSPS (3 Byte je Kanal und Rahmen). Die Bring-Up-Firmware hat
+	  384 KiB, hier brauchen Erkennung, Speicher und Funk den Rest.
 
 config NILM_PWR_RETRY_S
 	int "Abstand der Startversuche in ANALOG_AUS in s"
 	default 600
 	help
 	  Plan 4.9: in ANALOG_AUS alle 10 min kurz prüfen, ob der Analogteil
-	  wieder da ist (Stub; die Prüfung bei steigender Flanke von EH_ON
-	  kommt mit pwr in M5).
+	  wieder da ist. Zusätzlich bei jeder steigenden Flanke von EH_ON.
+
+config NILM_NET
+	bool "Funk: Thread, CoAP und Zeitabgleich"
+	depends on OPENTHREAD
+	default y
+	help
+	  Ohne Funk misst die Einheit und speichert in den Flash.
+
+config NILM_NET_TX_POWER_DBM
+	int "Sendeleistung in dBm"
+	depends on NILM_NET
+	default 8
+	help
+	  Plan 4.8. Nur mit Antenne am IPEX-Stecker senden.
+
+config NILM_DIAG_TRIGGER
+	bool "Prüfeingang D0 (TP20) für die Zeitkette"
+	default y if NILM_LAB
+	help
+	  Eine steigende Flanke erzeugt ein Event mit GRTC-Zeit ohne ADC
+	  (T-TIME-4/5). Im Feld-Build aus: der Flankeninterrupt kostet Strom,
+	  und an einem offenen Lötauge könnten Störungen Events erzeugen.
 
 endmenu
 

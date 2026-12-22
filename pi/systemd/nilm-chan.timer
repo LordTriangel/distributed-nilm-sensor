@@ -1,0 +1,10 @@
+[Unit]
+Description=NILM: Kanalmessung alle 6 h
+
+[Timer]
+OnBootSec=30min
+OnUnitInactiveSec=6h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

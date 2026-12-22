@@ -21,7 +21,13 @@ if [[ ! -f /etc/default/nilm ]]; then
 fi
 
 sudo -u nilm /opt/nilm/bin/nilm initdb --db /var/lib/nilm/nilm.db
-install -m 644 "$here"/systemd/nilm-*.service "$here"/systemd/nilm-proc.timer /etc/systemd/system/
+install -m 644 "$here"/systemd/nilm-*.service "$here"/systemd/nilm-*.timer /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now nilm-ingest.service nilm-timed.service nilm-proc.timer
+systemctl enable --now nilm-ingest.service nilm-timed.service nilm-proc.timer nilm-chan.timer nilm-backup.timer
 systemctl --no-pager status nilm-ingest.service nilm-timed.service nilm-proc.timer | head -n 30
+
+# nilm-timed antwortet nur, wenn der Kernel die Uhr als synchron führt. chrony meldet ihm das
+# nur mit der Einstellung rtcsync.
+if ! grep -qsE '^[[:space:]]*rtcsync' /etc/chrony/chrony.conf /etc/chrony/conf.d/*.conf; then
+  echo "ACHTUNG: rtcsync fehlt in /etc/chrony/chrony.conf, nilm-timed würde nie antworten" >&2
+fi

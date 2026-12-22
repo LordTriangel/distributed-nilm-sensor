@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT
+
+menu "Konfiguration (Modul cfg)"
+
+config NILM_UNIT_ID
+	int "Kennung der Einheit, solange in den Settings keine steht"
+	range 0 65535
+	default 0
+	help
+	  Kennung auf der Platine im Feld "ID:" (Plan 4.6). Im Labor-Build
+	  setzt 'cfg unit <id>' sie dauerhaft. 0 = nicht vergeben, dann bleibt
+	  der Funk in INBETRIEBNAHME.
+
+config NILM_SERVER_ADDR
+	string "Adresse der Zentrale, solange in den Settings keine steht"
+	default ""
+	help
+	  Mesh-Local-Adresse des Pi (ot-ctl ipaddr mleid, Plan 4.8). Gehört
+	  zusammen mit dem Thread-Datensatz in secrets.conf.
+
+endmenu

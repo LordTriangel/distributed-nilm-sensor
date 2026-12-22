@@ -1,0 +1,10 @@
+/*
+ * Ergänzungen der Anwendung zur Board-Definition (die Board-DTS bleibt
+ * unverändert): Prüfeingang D0 = P1.00, Lötauge TP20 (Plan 4.11), mit
+ * Pull-down, damit der offene Pin keine Flanken erzeugt.
+ */
+/ {
+	zephyr,user {
+		trig-gpios = <&gpio1 0 (GPIO_ACTIVE_HIGH | GPIO_PULL_DOWN)>;
+	};
+};

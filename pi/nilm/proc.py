@@ -1,4 +1,5 @@
-"""nilm-proc (Anfang): Uhrmodell je Epoche und UTC-Umrechnung (Softwareplan 6.4).
+"""nilm-proc: Uhrmodell je Epoche und UTC-Umrechnung (Softwareplan 6.4), danach die
+Aufbereitung (prep.py, 6.5) und die Überwachung (monitor.py).
 
 Ablauf je boot_pk:
 1. Austausche mit allen vier Zeitstempeln zu Serien gruppieren (Abstand der
@@ -25,7 +26,7 @@ import sqlite3
 import statistics
 from dataclasses import dataclass
 
-from . import db
+from . import db, monitor, prep
 
 log = logging.getLogger("nilm.proc")
 
@@ -182,29 +183,34 @@ def update_boot(con: sqlite3.Connection, boot_pk: int, epoch_closed: bool) -> Cl
     return model
 
 
-def _convert_events(con: sqlite3.Connection, boot_pk: int, model: ClockModel) -> int:
-    rows = con.execute("SELECT id, t_start_us FROM events WHERE boot_pk = ? AND utc_final = 0",
+def _convert_events(con: sqlite3.Connection, boot_pk: int, model: ClockModel) -> tuple[int, int | None]:
+    """(umgerechnete Zeilen, früheste UTC-Zeit unter den neuen oder verschobenen)"""
+    rows = con.execute("SELECT id, t_start_us, t_start_utc_ns FROM events WHERE boot_pk = ? AND utc_final = 0",
                        (boot_pk,)).fetchall()
+    changed: list[int] = []
     for i in range(0, len(rows), CHUNK):
         upd = []
         for r in rows[i:i + CHUNK]:
             utc, unc, final = model.to_utc(r["t_start_us"])
             upd.append((utc, unc, int(final), r["id"]))
+            if utc != r["t_start_utc_ns"]:
+                changed.append(min(utc, r["t_start_utc_ns"] or utc))
         with db.write_tx(con):
             con.executemany("UPDATE events SET t_start_utc_ns = ?, t_unc_us = ?, utc_final = ? WHERE id = ?", upd)
-    return len(rows)
+    return len(rows), min(changed, default=None)
 
 
-def _convert_rms(con: sqlite3.Connection, boot_pk: int, model: ClockModel) -> int:
+def _convert_rms(con: sqlite3.Connection, boot_pk: int, model: ClockModel) -> tuple[int, int | None]:
     # Neu umrechnen: noch ohne UTC, oder im Bereich, den neue Stützpunkte noch verändern
     since = model.x_last - FIT_HALF_WINDOW_US
-    rows = con.execute("SELECT t_us FROM rms_1s WHERE boot_pk = ? AND (t_utc_ns IS NULL OR t_us >= ?)",
+    rows = con.execute("SELECT t_us, t_utc_ns FROM rms_1s WHERE boot_pk = ? AND (t_utc_ns IS NULL OR t_us >= ?)",
                        (boot_pk, since)).fetchall()
+    new = [r["t_us"] for r in rows if r["t_utc_ns"] is None]
     for i in range(0, len(rows), CHUNK):
         upd = [(model.to_utc(r[0])[0], boot_pk, r[0]) for r in rows[i:i + CHUNK]]
         with db.write_tx(con):
             con.executemany("UPDATE rms_1s SET t_utc_ns = ? WHERE boot_pk = ? AND t_us = ?", upd)
-    return len(rows)
+    return len(rows), model.to_utc(min(new))[0] if new else None
 
 
 def run_once(con: sqlite3.Connection) -> dict[str, int]:
@@ -213,18 +219,24 @@ def run_once(con: sqlite3.Connection) -> dict[str, int]:
     boots = con.execute(
         "SELECT b.boot_pk, b.unit_id, EXISTS (SELECT 1 FROM boots n WHERE n.unit_id = b.unit_id "
         "AND n.first_seen_utc_ns > b.first_seen_utc_ns) AS closed FROM boots b").fetchall()
-    for boot_pk, _, closed in boots:
+    dirty: dict[int, int] = {}   # je Einheit: ab hier gibt es neue Daten mit UTC-Zeit
+    for boot_pk, unit_id, closed in boots:
         model = update_boot(con, boot_pk, bool(closed))
         stats["boots"] += 1
         if model is None:
             stats["boots_without_sync"] += 1  # Events bleiben ohne UTC (Plan 6.4 Punkt 7)
             continue
-        stats["events"] += _convert_events(con, boot_pk, model)
-        stats["rms"] += _convert_rms(con, boot_pk, model)
+        for key, convert in (("events", _convert_events), ("rms", _convert_rms)):
+            n, first = convert(con, boot_pk, model)
+            stats[key] += n
+            if first is not None:
+                dirty[unit_id] = min(first, dirty.get(unit_id, first))
     with db.write_tx(con):  # fs_hz der Rohdatenfenster nachtragen, sobald ein Status mit Datenrate da ist
         con.execute(
             "UPDATE raw.raw_windows SET fs_hz = (SELECT s.fdata_mhz / 1000.0 FROM status_log s "
             "WHERE s.boot_pk = raw_windows.boot_pk AND s.fdata_mhz > 0 ORDER BY s.seq DESC LIMIT 1) "
             "WHERE fs_hz IS NULL")
+    stats |= prep.run(con, dirty)
+    stats["alerts"] = len(monitor.update(con))
     log.info("proc: %s", stats)
     return stats

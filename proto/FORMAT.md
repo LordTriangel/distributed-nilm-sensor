@@ -104,7 +104,7 @@ Datensatz (Offset relativ zum Datensatz):
 | 10 | `ch` | u8 | Kanal 0–7 |
 | 11 | `kind` | u8 | 1 steigend, 2 fallend |
 | 12 | `flags` | u8 | Bit 0 Übersteuerung, 1 CRC-Fehler im Fenster, 2 zusammengefasst, 3 Rohdaten vorhanden, 4 Zeit grob (10 ms), 5 Lücke im Block, 6 Zeitüberschreitung |
-| 13 | `det` | u8 | Nummer des Parametersatzes des Detektors |
+| 13 | `det` | u8 | Nummer des Parametersatzes des Detektors (`cfg_ver` modulo 255); 255 = Flanke am Prüfeingang, kein Schaltereignis |
 | 14 | `i_pre_ma` | u16 | Effektivstrom vorher |
 | 16 | `i_post_ma` | u16 | Effektivstrom nachher |
 | 18 | `i_os_ma` | u16 | größter Effektivwert im Übergang |

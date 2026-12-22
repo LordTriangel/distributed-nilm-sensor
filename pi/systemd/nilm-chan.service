@@ -1,0 +1,12 @@
+[Unit]
+Description=NILM: Funkkanäle messen (nur messend, kein Kanalwechsel)
+After=otbr-agent.service
+Requisite=otbr-agent.service
+
+[Service]
+Type=oneshot
+# ot-ctl spricht mit otbr-agent über einen Socket, der root gehört. Neue WAL-Dateien legt SQLite
+# auch als root mit dem Eigentümer der Datenbank an, nilm-ingest kann also weiter schreiben [prüfen].
+User=root
+Environment=TZ=UTC
+ExecStart=/opt/nilm/bin/nilm-chan --db /var/lib/nilm/nilm.db

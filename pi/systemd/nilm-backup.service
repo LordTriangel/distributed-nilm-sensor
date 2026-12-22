@@ -1,0 +1,15 @@
+[Unit]
+Description=NILM: Datenbanken sichern
+
+[Service]
+Type=oneshot
+User=nilm
+Group=nilm
+StateDirectory=nilm
+Environment=TZ=UTC
+Environment=NILM_BACKUP_DIR=/var/lib/nilm/backup
+# NILM_BACKUP_DIR in /etc/default/nilm auf einen zweiten Datenträger setzen (für nilm beschreibbar)
+EnvironmentFile=-/etc/default/nilm
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/opt/nilm/bin/nilm backup ${NILM_BACKUP_DIR} --db /var/lib/nilm/nilm.db

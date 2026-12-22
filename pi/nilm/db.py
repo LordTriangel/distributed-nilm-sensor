@@ -16,16 +16,16 @@ from contextlib import contextmanager
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = 1
 BUSY_TIMEOUT_MS = 5000
 
 # Datenart in ingest_state (Plan 6.3)
 KIND_EVENTS, KIND_RMS, KIND_RAW, KIND_STATUS = 1, 2, 3, 4
 
 # Migrationen je Datei und Zielversion. Eine neue Version hängt hier eine
-# SQL-Datei an (z. B. 2: "migrate_2.sql"), alte Einträge bleiben unverändert.
-_MIGRATIONS_MAIN = {1: "schema.sql"}
+# SQL-Datei an, alte Einträge bleiben unverändert.
+_MIGRATIONS_MAIN = {1: "schema.sql", 2: "migrate_2.sql"}
 _MIGRATIONS_RAW = {1: "schema_raw.sql"}
+SCHEMA_VERSION = max(_MIGRATIONS_MAIN)
 
 
 def now_ns() -> int:
@@ -59,18 +59,35 @@ def _open(path: str | Path, check_same_thread: bool = True) -> sqlite3.Connectio
 
 
 def _migrate(path: Path, migrations: dict[int, str]) -> None:
+    target = max(migrations)
     con = _open(path)
     try:
         current = con.execute("PRAGMA user_version").fetchone()[0]
-        if current > SCHEMA_VERSION:
-            raise RuntimeError(f"{path}: Schema-Version {current} ist neuer als dieses Programm ({SCHEMA_VERSION})")
-        for version in range(current + 1, SCHEMA_VERSION + 1):
-            script = resources.files("nilm").joinpath(migrations[version]).read_text(encoding="utf-8")
-            # Skript und Versionsnummer in einer Transaktion. Startet ein zweiter Dienst gleichzeitig,
-            # wartet er über busy_timeout; die Skripte nutzen IF NOT EXISTS und sind wiederholbar.
-            con.executescript(f"BEGIN IMMEDIATE;\n{script}\nPRAGMA user_version={version};\nCOMMIT;")
+        if current > target:
+            raise RuntimeError(f"{path}: Schema-Version {current} ist neuer als dieses Programm ({target})")
+        if current == target:
+            return
+        # Startet ein zweiter Dienst gleichzeitig, wartet er hier auf die Sperre und
+        # sieht danach die neue Version; ALTER TABLE wäre nicht wiederholbar.
+        with write_tx(con):
+            current = con.execute("PRAGMA user_version").fetchone()[0]
+            for version in range(current + 1, target + 1):
+                script = resources.files("nilm").joinpath(migrations[version]).read_text(encoding="utf-8")
+                for statement in _statements(script):
+                    con.execute(statement)
+                con.execute(f"PRAGMA user_version={version}")
     finally:
         con.close()
+
+
+def _statements(script: str) -> Iterator[str]:
+    """Einzelne Anweisungen; executescript() würde die offene Transaktion vorher abschließen."""
+    buf = ""
+    for line in script.splitlines(keepends=True):
+        buf += line
+        if sqlite3.complete_statement(buf):
+            yield buf
+            buf = ""
 
 
 @contextmanager
