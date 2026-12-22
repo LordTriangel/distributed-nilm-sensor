@@ -68,7 +68,36 @@ Konsole: serielles Terminal am COM-Port des XIAO-Debuggers, 115200 Baud.
 
 ADC-Takt: `CONFIG_NILM_ADC_CLK_HZ` übernimmt `clock-frequency` des Knotens `ads131m08` aus der Board-Definition (8,192 MHz, X1 auf Einheit 01). Leistungsmodus und OSR folgen daraus (HR/1024, LP/512, VLP/256), ebenso alle Raster (`sensor/src/adc/adc_raster.h`). Für einen anderen Oszillator ein Overlay mit `clock-frequency` anlegen; ein abweichender Wert nur in `prj.conf` bricht den Build ab (BUILD_ASSERT). Beim Start misst die Firmware die DRDY-Periode und verweigert den Messbetrieb bei mehr als 1 % Abweichung.
 
-Labor-Build, wichtigste Kommandos: `adc info|probe|reg|wreg|gc|sclk|offset`, `acq stats|start|stop`, `cap run|out|info|rms` (Format wie `bu cap`, `tools/capture/capture.py run --prefix cap`), `pwr`.
+Labor-Build, wichtigste Kommandos:
+
+| Kommando | Zweck |
+|---|---|
+| `adc info\|probe\|reg\|wreg\|gc\|sclk\|offset`, `acq stats\|start\|stop` | ADC und Erfassung |
+| `cap run\|out\|info\|rms` | Mitschnitt, Format wie `bu cap`, `tools/capture/capture.py run --prefix cap` |
+| `cfg show\|unit\|server\|ch` | Konfiguration, wird im Flash gespeichert |
+| `cal ch <k> <mA>`, `cal gain`, `cal offset` | Kalibrierung gegen ein Referenzgerät |
+| `det`, `store`, `net [send]`, `pwr [lager]`, `reboot` | Zähler der Erkennung, Flash-Ringe, Funk, Betriebszustand |
+
+## Module der Sensoreinheit (`sensor/src/`)
+
+| Ordner | Aufgabe |
+|---|---|
+| `adc/`, `acq/` | ADS131M08, Erfassung Stufe A (CPU liest je DRDY), Abtastzeit |
+| `det/` | Schaltereignisse und 1-s-Effektivwerte. `det_core.c` ist reines C und liefert dieselben Events wie die Referenz `tools/detector/` |
+| `store/` | drei Ringe im externen Flash (Events, RMS, Rohdaten); gelöscht wird erst nach Quittung oder bei vollem Ring |
+| `net/`, `tsync/` | Thread als schlafendes Endgerät, CoAP zum Pi, Zeitabgleich |
+| `cfg/` | Konfiguration im Flash, Übernahme vom Pi |
+| `pwr/` | Zustände MESSEN, ANALOG_AUS, AKKU_LEER, LAGER |
+| `ui/`, `diag/` | OLED und Taster, Watchdog, Prüfeingang, Shell |
+
+Zum Funknetz gehören Netzwerkschlüssel, Kennung und Adresse des Pi: `sensor/secrets.conf.example`. Ohne sie misst und speichert die Einheit, der Funk bleibt aus.
+
+Bewusste Festlegungen, die sich am Gerät noch bewähren müssen [prüfen]:
+
+- Neben dem Vergleich der letzten Halbwellen gibt es einen langsamen Vergleich über 1 s. Er erkennt sanft anlaufende Verbraucher; solche Events tragen das Flag „Zeit grob“.
+- Ladezustand aus einer geschätzten Spannungstabelle, Schwellen 3,05 V (abschalten) und 3,30 V (wieder an) [Schätzung].
+- Prüfeingang P1.00 nur im Labor-Build; er erzeugt ein Pseudo-Event mit `det` = 255, das der Pi nicht auswertet.
+- Erfassung Stufe B (DMA-Kette ohne CPU) fehlt, bis `acqtest/` auf der Hardware gelaufen ist. Bis dahin wacht die CPU bei jeder Abtastung auf, der Energiebedarf ist entsprechend höher.
 
 ## Modultests (ohne Hardware)
 
@@ -76,7 +105,7 @@ Labor-Build, wichtigste Kommandos: `adc info|probe|reg|wreg|gc|sclk|offset`, `ac
 west twister -p native_sim -T distributed-nilm-sensor/firmware
 ```
 
-Im Linux-Container ohne 32-bit-Multilib `-p native_sim/native/64`. Enthalten: `sensor/tests/adc` (ads131m08-Bibliothek, Modul `adc` gegen einen simulierten ADS131M08, Raster für 8,192 MHz und 2,000 MHz, Mitschnittformat), `sensor/tests/proto`, `bringup/tests/ads_ll`, `acqtest/tests/anchor_stats`.
+Im Linux-Container ohne 32-bit-Multilib `-p native_sim/native/64`. Enthalten: `sensor/tests/adc` (ads131m08-Bibliothek, Modul `adc` gegen einen simulierten ADS131M08, Raster für 8,192 MHz und 2,000 MHz, Mitschnittformat), `sensor/tests/proto`, `sensor/tests/{cfg,store,logic}`, `bringup/tests/ads_ll`, `acqtest/tests/anchor_stats`.
 
 Die Toolchain v3.4.2 bringt kein OpenOCD mit. Getestet am 13.11.2026: xPack OpenOCD 0.12.0-7 (github.com/xpack-dev-tools/openocd-xpack, entpackt nach `C:\nordic\openocd`) flasht das XIAO über CMSIS-DAP. Beim ersten Mal war der Chip gesperrt (AP lock); OpenOCD hat ihn automatisch gelöscht und entsperrt, die Seeed-Demo ist damit weg.
 

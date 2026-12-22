@@ -4,19 +4,21 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nilm"
-version = "0.1.0"
+version = "0.2.0"
 description = "Empfangseinheit des dezentralen NILM-Messsystems"
 requires-python = ">=3.11"
 dependencies = ["aiocoap>=0.4.7,<0.5"]
 
 [project.optional-dependencies]
 test = ["pytest"]
+parquet = ["pyarrow"]
 
 [project.scripts]
 nilm = "nilm.cli:main"
 nilm-ingest = "nilm.cli:main_ingest"
 nilm-timed = "nilm.cli:main_timed"
 nilm-proc = "nilm.cli:main_proc"
+nilm-chan = "nilm.cli:main_chan"
 
 [tool.setuptools]
 packages = ["nilm"]
