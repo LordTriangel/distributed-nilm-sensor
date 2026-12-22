@@ -48,11 +48,8 @@ LOG_MODULE_REGISTER(net, LOG_LEVEL_INF);
 
 static otInstance *ot;
 static otUdpSocket sync_sock;
-static struct k_thread net_tcb;
-static K_THREAD_STACK_DEFINE(net_stack, NET_STACK);
 static K_SEM_DEFINE(wake, 0, 1);
 static K_SEM_DEFINE(resp_sem, 0, 1);
-static K_SEM_DEFINE(sync_sem, 0, 1);
 static K_SEM_DEFINE(radio_off_sem, 0, 1);
 
 static atomic_t attached, radio_on, provisioned, req_status, req_sync;
@@ -63,13 +60,9 @@ static uint32_t cfg_seen;
 static struct net_plan plan;
 static struct net_plan_cfg pcfg;
 static struct tsync ts;           /* nur unter der OpenThread-Sperre */
-static uint64_t utc_ref_ns, utc_ref_us;
 
-static struct {
-	enum net_state state;
-	uint32_t tx_ok, tx_timeout, tx_rejected, tx_dropped, tx_errors, detaches;
-	uint64_t last_ack_us;
-} st;
+/* Zustand und Zähler; die Werte aus OpenThread und tsync ergänzt net_info_get() */
+static struct net_info st = { .rloc16 = 0xFFFE, .parent_rloc16 = 0xFFFE, .rssi_dbm = 127 };
 
 static struct {
 	otCoapCode code;
@@ -127,19 +120,12 @@ static void on_sync(void *ctx, otMessage *msg, const otMessageInfo *info)
 {
 	uint64_t t4 = diag_now_us();
 	uint8_t buf[NILM_SYNC_RESP_LEN + 1u];
-	struct nilm_sync_resp m;
 	uint16_t n;
 
 	ARG_UNUSED(ctx);
 	ARG_UNUSED(info);
 	n = otMessageRead(msg, otMessageGetOffset(msg), buf, sizeof(buf));
-	if (tsync_response(&ts, buf, n, t4)) {
-		if (nilm_sync_resp_decode(buf, n, &m) == NILM_PROTO_OK) {
-			utc_ref_ns = m.t3_utc_ns;
-			utc_ref_us = t4;
-		}
-		k_sem_give(&sync_sem);
-	}
+	(void)tsync_response(&ts, buf, n, t4); /* zählt ts.answered, darauf wartet sync_series() */
 }
 
 static bool server_addr(otIp6Address *a)
@@ -154,6 +140,17 @@ static bool server_addr(otIp6Address *a)
 	       otIp6AddressFromString(CONFIG_NILM_SERVER_ADDR, a) == OT_ERROR_NONE;
 }
 
+static bool has_dataset(void)
+{
+	bool ok;
+
+	openthread_mutex_lock();
+	ok = otDatasetIsCommissioned(ot);
+	openthread_mutex_unlock();
+	/* ohne Datensatz im Flash gilt der aus secrets.conf, sofern gesetzt (E14) */
+	return ok || sizeof(CONFIG_OPENTHREAD_NETWORKKEY) > 1u;
+}
+
 static void poll_period(uint32_t ms)
 {
 	openthread_mutex_lock();
@@ -162,6 +159,29 @@ static void poll_period(uint32_t ms)
 }
 
 /* ------------------------------------------------------------ CoAP */
+static otError fill_request(otMessage *m, otCoapCode method, const char *path, const char *query,
+			    const uint8_t *payload, uint16_t len)
+{
+	otError e;
+
+	otCoapMessageInit(m, OT_COAP_TYPE_CONFIRMABLE, method);
+	otCoapMessageGenerateToken(m, COAP_TOKEN_LEN);
+	/* Reihenfolge der Optionen ist vorgeschrieben: Pfad (11), Format (12), Abfrage (15) */
+	e = otCoapMessageAppendUriPathOptions(m, path);
+	if (e == OT_ERROR_NONE && len > 0u) {
+		e = otCoapMessageAppendContentFormatOption(
+			m, OT_COAP_OPTION_CONTENT_FORMAT_OCTET_STREAM);
+	}
+	if (e == OT_ERROR_NONE && query != NULL) {
+		e = otCoapMessageAppendUriQueryOptions(m, query);
+	}
+	if (e != OT_ERROR_NONE || len == 0u) {
+		return e;
+	}
+	e = otCoapMessageSetPayloadMarker(m);
+	return e == OT_ERROR_NONE ? otMessageAppend(m, payload, len) : e;
+}
+
 /* 0 = Antwort in resp, -ETIMEDOUT, -EIO (nicht gesendet) */
 static int exchange(otCoapCode method, const char *path, const char *query, const uint8_t *payload,
 		    uint16_t len)
@@ -183,22 +203,7 @@ static int exchange(otCoapCode method, const char *path, const char *query, cons
 	(void)otLinkSetPollPeriod(ot, cfg.op.poll_active_ms);
 	m = server_addr(&mi.mPeerAddr) ? otCoapNewMessage(ot, NULL) : NULL;
 	if (m != NULL) {
-		otCoapMessageInit(m, OT_COAP_TYPE_CONFIRMABLE, method);
-		otCoapMessageGenerateToken(m, COAP_TOKEN_LEN);
-		e = otCoapMessageAppendUriPathOptions(m, path);
-		if (e == OT_ERROR_NONE && len > 0u) {
-			e = otCoapMessageAppendContentFormatOption(
-				m, OT_COAP_OPTION_CONTENT_FORMAT_OCTET_STREAM);
-		}
-		if (e == OT_ERROR_NONE && query != NULL) {
-			e = otCoapMessageAppendUriQueryOptions(m, query);
-		}
-		if (e == OT_ERROR_NONE && len > 0u) {
-			e = otCoapMessageSetPayloadMarker(m);
-		}
-		if (e == OT_ERROR_NONE && len > 0u) {
-			e = otMessageAppend(m, payload, len);
-		}
+		e = fill_request(m, method, path, query, payload, len);
 		if (e == OT_ERROR_NONE) {
 			e = otCoapSendRequestWithParameters(ot, m, &mi, on_response, (void *)g, &tx);
 		}
@@ -491,14 +496,7 @@ static void wait_wake(uint32_t ms)
 
 static bool start_thread_stack(void)
 {
-	bool ok;
-
-	openthread_mutex_lock();
-	ok = otDatasetIsCommissioned(ot);
-	openthread_mutex_unlock();
-	/* ohne Datensatz im Flash gilt der aus secrets.conf, sofern gesetzt (E14) */
-	ok = ok || sizeof(CONFIG_OPENTHREAD_NETWORKKEY) > 1u;
-	if (!ok || cfg.unit.unit_id == 0u) {
+	if (!has_dataset() || cfg.unit.unit_id == 0u) {
 		return false;
 	}
 	/* setzt Link-Modus, Datensatz und schaltet IPv6 und Thread ein */
@@ -652,10 +650,11 @@ static void net_thread(void *p1, void *p2, void *p3)
 	}
 }
 
+K_THREAD_DEFINE(net_tid, NET_STACK, net_thread, NULL, NULL, NULL, NET_PRIORITY, 0, SYS_FOREVER_MS);
+
 int net_start(void)
 {
 	otSockAddr local = { .mPort = 0 };
-	k_tid_t tid;
 	otError e;
 
 	cfg_get(&cfg);
@@ -680,10 +679,8 @@ int net_start(void)
 		return -EIO;
 	}
 	(void)openthread_state_changed_callback_register(&state_cb);
-	atomic_set(&provisioned, otDatasetIsCommissioned(ot) || sizeof(CONFIG_OPENTHREAD_NETWORKKEY) > 1u);
-	tid = k_thread_create(&net_tcb, net_stack, K_THREAD_STACK_SIZEOF(net_stack), net_thread, NULL,
-			      NULL, NULL, NET_PRIORITY, 0, K_NO_WAIT);
-	(void)k_thread_name_set(tid, "net");
+	atomic_set(&provisioned, has_dataset());
+	k_thread_start(net_tid);
 	return 0;
 }
 
@@ -733,12 +730,7 @@ void net_info_get(struct net_info *info)
 	otRouterInfo parent;
 	uint64_t now = diag_now_us();
 
-	*info = (struct net_info){
-		.state = st.state, .rloc16 = 0xFFFE, .parent_rloc16 = 0xFFFE, .rssi_dbm = 127,
-		.tx_ok = st.tx_ok, .tx_timeout = st.tx_timeout, .tx_rejected = st.tx_rejected,
-		.tx_dropped = st.tx_dropped, .tx_errors = st.tx_errors, .detaches = st.detaches,
-		.last_ack_us = st.last_ack_us,
-	};
+	*info = st;
 	if (ot == NULL) {
 		return;
 	}
@@ -749,7 +741,7 @@ void net_info_get(struct net_info *info)
 	info->last_sync_us = ts.last_ok_us;
 	info->sync_sent = ts.sent;
 	info->sync_answered = ts.answered;
-	info->utc_ns = utc_ref_us ? utc_ref_ns + (now - utc_ref_us) * 1000u : 0u;
+	info->utc_ns = ts.last_ok_us ? ts.last_utc_ns + (now - ts.last_ok_us) * 1000u : 0u;
 	if (atomic_get(&attached) && otThreadGetParentInfo(ot, &parent) == OT_ERROR_NONE) {
 		info->parent_rloc16 = parent.mRloc16;
 		(void)otThreadGetParentAverageRssi(ot, &info->rssi_dbm);

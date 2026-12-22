@@ -28,32 +28,25 @@ static bool wdt_ready;
 static uint32_t boot_id;
 static uint8_t reason;
 
-static uint8_t map_reason(uint32_t c)
+static uint8_t map_reason(uint32_t cause)
 {
 	/* Reihenfolge: das Aussagekräftigste zuerst, die Bits sammeln sich an */
-	if (c & RESET_WATCHDOG) {
-		return 3;
+	static const struct {
+		uint32_t bit;
+		uint8_t code;
+	} map[] = {
+		{ RESET_WATCHDOG, 3 }, { RESET_CPU_LOCKUP, 6 }, { RESET_LOW_POWER_WAKE, 7 },
+		{ RESET_BROWNOUT, 5 }, { RESET_SOFTWARE, 4 },   { RESET_PIN, 2 },
+		{ RESET_POR, 1 }, /* steht beim nRF54L für das Wecken durch VBUS */
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(map); i++) {
+		if (cause & map[i].bit) {
+			return map[i].code;
+		}
 	}
-	if (c & RESET_CPU_LOCKUP) {
-		return 6;
-	}
-	if (c & RESET_LOW_POWER_WAKE) {
-		return 7;
-	}
-	if (c & RESET_BROWNOUT) {
-		return 5;
-	}
-	if (c & RESET_SOFTWARE) {
-		return 4;
-	}
-	if (c & RESET_PIN) {
-		return 2;
-	}
-	/*
-	 * Der nRF54L meldet beim Einschalten kein Bit [prüfen am Gerät];
-	 * RESET_POR steht bei ihm für das Wecken durch VBUS.
-	 */
-	return c == 0u || (c & RESET_POR) ? 1 : 0;
+	/* Der nRF54L meldet beim Einschalten kein Bit [prüfen am Gerät] */
+	return cause == 0u ? 1 : 0;
 }
 
 const char *diag_reset_str(uint8_t r)

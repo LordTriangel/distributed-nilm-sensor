@@ -34,13 +34,19 @@ void adc_init(struct adc_dev *dev, const struct adc_bus *bus)
 	dev->bus = bus;
 }
 
-void adc_null_frame(const struct adc_dev *dev, uint8_t tx[ADS_FRAME_BYTES])
+static void build(const struct adc_dev *dev, uint8_t tx[ADS_FRAME_BYTES], uint16_t cmd,
+		  const uint16_t *data, size_t n)
 {
 	if (dev->rx_crc) {
-		ads_frame_build_crc(tx, ADS_CMD_NULL, NULL, 0);
+		ads_frame_build_crc(tx, cmd, data, n);
 	} else {
-		ads_frame_build(tx, ADS_CMD_NULL, NULL, 0);
+		ads_frame_build(tx, cmd, data, n);
 	}
+}
+
+void adc_null_frame(const struct adc_dev *dev, uint8_t tx[ADS_FRAME_BYTES])
+{
+	build(dev, tx, ADS_CMD_NULL, NULL, 0);
 }
 
 static int frame(struct adc_dev *dev, uint16_t cmd, const uint16_t *data, size_t n, uint8_t *rx)
@@ -48,11 +54,7 @@ static int frame(struct adc_dev *dev, uint16_t cmd, const uint16_t *data, size_t
 	uint8_t tx[ADS_FRAME_BYTES];
 	uint8_t dummy[ADS_FRAME_BYTES];
 
-	if (dev->rx_crc) {
-		ads_frame_build_crc(tx, cmd, data, n);
-	} else {
-		ads_frame_build(tx, cmd, data, n);
-	}
+	build(dev, tx, cmd, data, n);
 	return dev->bus->xfer(dev->bus, tx, rx ? rx : dummy, ADS_FRAME_BYTES);
 }
 
@@ -74,6 +76,17 @@ static int response(struct adc_dev *dev, uint16_t *word0)
 	return ads_frame_crc_ok(rx) ? 0 : -EBADMSG;
 }
 
+static int expect_ack(struct adc_dev *dev, uint16_t want)
+{
+	uint16_t ack;
+	int err = response(dev, &ack);
+
+	if (err) {
+		return err;
+	}
+	return ack == want ? 0 : -EIO;
+}
+
 int adc_rreg(struct adc_dev *dev, uint8_t addr, uint16_t *val)
 {
 	int err = frame(dev, ads_cmd_rreg(addr, 1), NULL, 0, NULL);
@@ -83,27 +96,17 @@ int adc_rreg(struct adc_dev *dev, uint8_t addr, uint16_t *val)
 
 int adc_wreg(struct adc_dev *dev, uint8_t addr, uint16_t val)
 {
-	uint16_t ack;
 	int err = frame(dev, ads_cmd_wreg(addr, 1), &val, 1, NULL);
 
-	err = err ? err : response(dev, &ack);
-	if (!err && ack != ads_ack_wreg(addr, 1)) {
-		err = -EIO;
-	}
-	return err;
+	return err ? err : expect_ack(dev, ads_ack_wreg(addr, 1));
 }
 
 /* Befehl ohne Daten, Quittung = Befehlswort (STANDBY, WAKEUP) */
 static int cmd_acked(struct adc_dev *dev, uint16_t cmd)
 {
-	uint16_t ack;
 	int err = frame(dev, cmd, NULL, 0, NULL);
 
-	err = err ? err : response(dev, &ack);
-	if (!err && ack != cmd) {
-		err = -EIO;
-	}
-	return err;
+	return err ? err : expect_ack(dev, cmd);
 }
 
 /* Übernommen aus gemini/sensor-m1-m2-adc-acq, dort ohne Prüfung der Quittung */
@@ -125,16 +128,22 @@ static int status_read(struct adc_dev *dev, uint16_t *st)
 	return err ? err : response(dev, st);
 }
 
-static int wreg_verify(struct adc_dev *dev, uint8_t addr, uint16_t val)
+static int reg_expect(struct adc_dev *dev, uint8_t addr, uint16_t want)
 {
 	uint16_t back;
+	int err = adc_rreg(dev, addr, &back);
+
+	if (err) {
+		return err;
+	}
+	return back == want ? 0 : -EIO;
+}
+
+static int wreg_verify(struct adc_dev *dev, uint8_t addr, uint16_t val)
+{
 	int err = adc_wreg(dev, addr, val);
 
-	err = err ? err : adc_rreg(dev, addr, &back);
-	if (!err && back != val) {
-		err = -EIO;
-	}
-	return err;
+	return err ? err : reg_expect(dev, addr, val);
 }
 
 static int drdy_wait(struct adc_dev *dev)
@@ -245,7 +254,6 @@ static int pin_reset(struct adc_dev *dev)
 static int mode_write(struct adc_dev *dev, const struct adc_config *cfg)
 {
 	uint16_t mode = ADS_MODE_WLEN_24 | ADS_MODE_TIMEOUT;
-	uint16_t ack, back;
 	int err;
 
 	if (cfg->reg_crc) {
@@ -259,16 +267,9 @@ static int mode_write(struct adc_dev *dev, const struct adc_config *cfg)
 		return err;
 	}
 	dev->rx_crc = cfg->rx_crc;
-	err = response(dev, &ack);
-	if (!err && ack != ads_ack_wreg(ADS_REG_MODE, 1)) {
-		err = -EIO;
-	}
-	err = err ? err : adc_rreg(dev, ADS_REG_MODE, &back);
-	if (!err && back != mode) {
-		err = -EIO;
-	}
 	dev->mode = mode;
-	return err;
+	err = expect_ack(dev, ads_ack_wreg(ADS_REG_MODE, 1));
+	return err ? err : reg_expect(dev, ADS_REG_MODE, mode);
 }
 
 int adc_regmap_refresh(struct adc_dev *dev)
@@ -341,7 +342,7 @@ int adc_start(struct adc_dev *dev, const struct adc_config *cfg)
 {
 	const struct adc_bus *bus = dev->bus;
 	uint8_t code[ADS_CHANNELS];
-	uint16_t gain1, gain2, v;
+	uint16_t gain1, gain2;
 	int err = config_check(cfg, code);
 
 	if (err) {
@@ -378,10 +379,7 @@ int adc_start(struct adc_dev *dev, const struct adc_config *cfg)
 			err = cal_write(dev, ADS_REG_CH_GCAL_MSB(k), cfg->gcal[k]);
 		}
 	}
-	err = err ? err : adc_rreg(dev, ADS_REG_CFG, &v);
-	if (!err && v != ADS_RESET_CFG) {
-		err = -EIO;
-	}
+	err = err ? err : reg_expect(dev, ADS_REG_CFG, ADS_RESET_CFG);
 	/*
 	 * Mit REG_CRC_EN: REGMAP_CRC einmal lesen. Danach meldet STATUS.REG_MAP
 	 * jede Änderung der Registerinhalte [prüfen, SBAS950B 8.3.12]; ads_frame_check()

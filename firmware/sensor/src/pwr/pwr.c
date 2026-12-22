@@ -147,9 +147,7 @@ static void eh_isr(const struct device *port, struct gpio_callback *cb, uint32_t
 /* ------------------------------------------------------------ Zustände */
 static void analog_shutdown(void)
 {
-	bool was = acq_pause();
-
-	if (was) {
+	if (acq_pause()) {
 		/* spart den Strom der Eingangsstufe, solange der LTC-Zweig versorgt bleibt */
 		int err = adc_standby(acq_adc());
 
@@ -161,18 +159,23 @@ static void analog_shutdown(void)
 	acq_resume(false);
 }
 
+static void state_set(enum pwr_state next)
+{
+	k_spinlock_key_t key = k_spin_lock(&lock);
+
+	state = next;
+	k_spin_unlock(&lock, key);
+}
+
 static void enter(enum pwr_state next)
 {
 	enum pwr_state old = state;
-	k_spinlock_key_t key;
 
 	if (next == old) {
 		return;
 	}
 	LOG_INF("Zustand %s -> %s", pwr_state_str(old), pwr_state_str(next));
-	key = k_spin_lock(&lock);
-	state = next;
-	k_spin_unlock(&lock, key);
+	state_set(next);
 	if (next == PWR_ST_BATT_LOW) {
 		(void)k_work_cancel_delayable(&retry_work);
 		analog_shutdown();
@@ -224,14 +227,10 @@ static void retry_handler(struct k_work *work)
 
 static void storage_handler(struct k_work *work)
 {
-	k_spinlock_key_t key;
-
 	ARG_UNUSED(work);
 	LOG_INF("LAGER: Taste OK weckt");
 	/* erst der letzte Status mit dem neuen Zustand, dann alles aus */
-	key = k_spin_lock(&lock);
-	state = PWR_ST_STORAGE;
-	k_spin_unlock(&lock, key);
+	state_set(PWR_ST_STORAGE);
 	net_radio(false, LAST_STATUS_MS);
 	(void)k_work_cancel_delayable(&retry_work);
 	(void)k_work_cancel_delayable(&measure_work);

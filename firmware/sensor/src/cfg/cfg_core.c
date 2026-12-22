@@ -92,7 +92,13 @@ const char *cfg_check(const struct cfg *c)
 	return NULL;
 }
 
-#define HAS(g, bit) (((g)->present >> (bit)) & 1u)
+/* Feld übernehmen, wenn sein Schlüssel (Bitnummer in present) in der Nachricht stand */
+#define TAKE(dst, src, key, field)                                                                 \
+	do {                                                                                       \
+		if ((src)->present & (1u << (key))) {                                              \
+			(dst)->field = (src)->field;                                               \
+		}                                                                                  \
+	} while (0)
 
 void cfg_merge(struct cfg *c, const struct nilm_cfg *m, uint8_t adc_mode)
 {
@@ -101,49 +107,30 @@ void cfg_merge(struct cfg *c, const struct nilm_cfg *m, uint8_t adc_mode)
 		const struct nilm_cfg_ch *s = &m->channels[i];
 		struct cfg_ch *d = &c->ch[s->ch];
 
-		if (HAS(s, 1)) {
-			d->enabled = s->enabled;
-		}
-		if (HAS(s, 2)) {
-			d->pga = s->pga;
-		}
-		if (HAS(s, 3)) {
-			d->cal_gain = s->cal_gain;
+		TAKE(d, s, 1, enabled);
+		TAKE(d, s, 2, pga);
+		TAKE(d, s, 3, cal_gain);
+		if (s->present & (1u << 3)) {
 			d->cal_mode = adc_mode;
 		}
-		if (HAS(s, 4)) {
-			d->cal_offset = s->cal_offset;
-		}
-		if (HAS(s, 5)) {
-			d->thr_abs_ma = s->thr_abs_ma;
-		}
-		if (HAS(s, 6)) {
-			d->thr_rel_permille = s->thr_rel_permille;
-		}
-		if (HAS(s, 7)) {
-			d->raw_enabled = s->raw_enabled;
-		}
+		TAKE(d, s, 4, cal_offset);
+		TAKE(d, s, 5, thr_abs_ma);
+		TAKE(d, s, 6, thr_rel_permille);
+		TAKE(d, s, 7, raw_enabled);
 	}
-#define TAKE(group, bit, field)                                                                    \
-	do {                                                                                       \
-		if (HAS(&m->group, bit)) {                                                         \
-			c->group.field = m->group.field;                                           \
-		}                                                                                  \
-	} while (0)
-	TAKE(det, 0, w_half);
-	TAKE(det, 1, gap_half);
-	TAKE(det, 2, rest_ma);
-	TAKE(det, 3, rest_permille);
-	TAKE(det, 4, max_trans_ms);
-	TAKE(raw, 0, pre_samples);
-	TAKE(raw, 1, post_samples);
-	TAKE(raw, 2, max_per_hour);
-	TAKE(op, 0, rms_interval_ms);
-	TAKE(op, 1, sync_interval_s);
-	TAKE(op, 2, poll_idle_ms);
-	TAKE(op, 3, poll_active_ms);
-	TAKE(op, 4, bundle_ms);
-	TAKE(op, 5, status_interval_s);
-	TAKE(op, 6, max_payload);
-#undef TAKE
+	TAKE(&c->det, &m->det, 0, w_half);
+	TAKE(&c->det, &m->det, 1, gap_half);
+	TAKE(&c->det, &m->det, 2, rest_ma);
+	TAKE(&c->det, &m->det, 3, rest_permille);
+	TAKE(&c->det, &m->det, 4, max_trans_ms);
+	TAKE(&c->raw, &m->raw, 0, pre_samples);
+	TAKE(&c->raw, &m->raw, 1, post_samples);
+	TAKE(&c->raw, &m->raw, 2, max_per_hour);
+	TAKE(&c->op, &m->op, 0, rms_interval_ms);
+	TAKE(&c->op, &m->op, 1, sync_interval_s);
+	TAKE(&c->op, &m->op, 2, poll_idle_ms);
+	TAKE(&c->op, &m->op, 3, poll_active_ms);
+	TAKE(&c->op, &m->op, 4, bundle_ms);
+	TAKE(&c->op, &m->op, 5, status_interval_s);
+	TAKE(&c->op, &m->op, 6, max_payload);
 }

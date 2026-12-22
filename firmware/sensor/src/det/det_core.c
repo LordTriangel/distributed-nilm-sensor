@@ -135,13 +135,18 @@ static struct det_slot *slot_open(struct det_core *d, uint32_t ch, uint32_t k_st
 	return NULL;
 }
 
+static void emit(struct det_core *d, const struct det_event *ev, struct det_slot *s)
+{
+	d->stats.events++;
+	d->ops.event(d->ops.user, ev, s);
+}
+
 static void hand_over(struct det_core *d, struct det_slot *s)
 {
 	s->has_event = false;
 	s->state = DET_SLOT_HANDED;
 	s->ev.flags |= NILM_EVF_RAW;
-	d->stats.events++;
-	d->ops.event(d->ops.user, &s->ev, s);
+	emit(d, &s->ev, s);
 }
 
 /* neue Abtastwerte in die offenen Fenster des Kanals; fertige mit Event abgeben */
@@ -221,8 +226,7 @@ static void finish(struct det_core *d, uint32_t ch, uint32_t h, uint8_t flags, b
 	ev.i_os_ma = fmaxf(c->i_os, i_post);
 	ev.i_peak_ma = c->i_peak;
 	if (s == NULL) {
-		d->stats.events++;
-		d->ops.event(d->ops.user, &ev, NULL);
+		emit(d, &ev, NULL);
 		return;
 	}
 	s->ev = ev;
@@ -408,8 +412,7 @@ static void after_gap(struct det_core *d, uint32_t ch, uint32_t h)
 			.i_os_ma = fmaxf(before, now),
 		};
 
-		d->stats.events++;
-		d->ops.event(d->ops.user, &ev, NULL);
+		emit(d, &ev, NULL);
 	}
 }
 

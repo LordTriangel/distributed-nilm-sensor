@@ -30,6 +30,7 @@ struct tsync {
 	uint64_t prev_t4_us;
 	uint32_t sent, answered;
 	uint64_t last_ok_us;     /* Empfang der letzten Antwort, 0 = nie */
+	uint64_t last_utc_ns;    /* Pi-Uhr in dieser Antwort (t3), nur zur Anzeige */
 };
 
 void tsync_init(struct tsync *s, uint16_t unit_id, uint32_t boot_id);
