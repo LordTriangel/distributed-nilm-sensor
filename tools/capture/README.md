@@ -11,3 +11,15 @@ pytest tests
 ```
 
 Die serielle Konsole muss frei sein (PuTTY/Terminal vorher schließen).
+
+## Auswertung
+
+`analyse.py` rechnet aus den CSV-Dateien die Kennwerte (braucht `numpy`):
+
+```
+python analyse.py datei wasserkocher_steady.csv wasserkocher_ein.csv --md auswertung.md
+python analyse.py lin lin_N1.csv:1 lin_N2.csv:2 lin_N4.csv:4 --ch CH0 --ref CH1
+```
+
+- `datei`: je Kanal Gleichanteil, Effektivwert, Grundschwingung, Frequenz, Spitze, Scheitelfaktor, THD bis H20, 20-ms-Effektivwerte; bei mehreren Kanälen Verhältnis und Phase gegen den ersten Kanal; bei ausgelösten Mitschnitten das Einschalten (Spitze in den ersten 100 ms, ab wann innerhalb 1 % des Endwerts). Ausgelöste Mitschnitte werden für die Kennwerte erst ab `--skip` (Standard 0,5 s) ausgewertet.
+- `lin`: Linearität über Windungen. Der Kanal `--ch` sieht den Leiter N-mal, der Bezugskanal `--ref` einmal am selben Leiter; so kürzt sich eine Änderung der Last zwischen den Dateien heraus. Ohne Zangenwert prüft das nur die Linearität, nicht den absoluten Maßstab.
