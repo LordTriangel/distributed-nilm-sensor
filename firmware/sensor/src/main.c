@@ -29,10 +29,7 @@ LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 
 #define STATS_PERIOD K_SECONDS(60)
 
-/*
- * RGB-LED auf dem XIAO ist aktiv low, das Board-DTS sagt noch active high
- * (Plan 4.2, Vorschlag wartet auf Freigabe). Bis dahin physikalisch 1 = aus.
- */
+/* RGB-LED auf dem XIAO, aktiv low laut Board-DTS */
 static const struct gpio_dt_spec leds[] = {
 	GPIO_DT_SPEC_GET(DT_NODELABEL(red_led), gpios),
 	GPIO_DT_SPEC_GET(DT_NODELABEL(green_led), gpios),
@@ -45,9 +42,8 @@ static const struct gpio_dt_spec leds[] = {
 static void leds_off(void)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(leds); i++) {
-		if (gpio_is_ready_dt(&leds[i]) &&
-		    gpio_pin_configure(leds[i].port, leds[i].pin, GPIO_OUTPUT) == 0) {
-			(void)gpio_pin_set_raw(leds[i].port, leds[i].pin, 1);
+		if (gpio_is_ready_dt(&leds[i])) {
+			(void)gpio_pin_configure_dt(&leds[i], GPIO_OUTPUT_INACTIVE);
 		}
 	}
 }

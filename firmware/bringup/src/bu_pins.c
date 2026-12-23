@@ -127,9 +127,8 @@ int bu_pins_init(void)
 	err |= gpio_pin_configure_dt(&btn_ok, GPIO_INPUT);
 	/*
 	 * RGB-LED physikalisch high = aus: Mit allen drei Pins auf 0 leuchtet sie
-	 * weiß [gemessen, Einheit 01, 19.12.2026]. Die Board-DTS führt sie als
-	 * GPIO_ACTIVE_HIGH; die Korrektur dort braucht Noahs Freigabe (AGENTS.md
-	 * §3), deshalb hier nur physikalisch auf 1 [prüfen, XIAO-Schaltplan].
+	 * weiß [gemessen, Einheit 01, 19.12.2026]. Hier physikalische Pegel wie bei
+	 * allen Signalen dieser Datei, unabhängig von GPIO_ACTIVE_LOW im DTS.
 	 */
 	err |= gpio_pin_configure_dt(&led_r, GPIO_OUTPUT | GPIO_INPUT);
 	err |= gpio_pin_configure_dt(&led_g, GPIO_OUTPUT | GPIO_INPUT);
