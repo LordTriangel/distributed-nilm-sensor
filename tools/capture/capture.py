@@ -279,7 +279,10 @@ def run_serial(args) -> Capture:
         ser.write(f"{run_cmd}\r\n".encode())
         print(f"> {run_cmd}")
         if args.trig_ma:
-            print("Last jetzt AUS lassen (Grundlinie 100 ms), dann einschalten …")
+            print("Last jetzt AUS lassen (Grundlinie 100 ms) …")
+            ready = _read_until(ser, "warte auf", 10)
+            print(ANSI.sub("", ready).strip())
+            print(">>> Jetzt die Last EINSCHALTEN <<<")
         done = _read_until(ser, "CAP DONE", args.timeout + args.ms / 1000 + 10)
         print(ANSI.sub("", done).strip())
         ser.write(f"{out_cmd}\r\n".encode())
