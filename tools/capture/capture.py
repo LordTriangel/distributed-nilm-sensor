@@ -274,6 +274,11 @@ def run_serial(args) -> Capture:
     except ImportError as exc:
         raise CaptureError("pyserial fehlt: pip install pyserial") from exc
     with serial.Serial(args.port, args.baud, timeout=0.5) as ser:
+        # Leerzeile vorweg: Nach dem Öffnen des Ports ging am 23.12. das erste
+        # Zeichen verloren ("u: command not found"), und eine halbe Eingabe
+        # aus einem vorherigen Terminal würde sonst vor dem Befehl stehen.
+        ser.write(b"\r\n")
+        time.sleep(0.3)
         ser.reset_input_buffer()
         run_cmd, out_cmd = serial_commands(args)
         ser.write(f"{run_cmd}\r\n".encode())
