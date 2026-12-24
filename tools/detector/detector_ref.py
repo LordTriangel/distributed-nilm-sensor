@@ -151,7 +151,7 @@ class Detector:
 
         Args:
             raster: Raster zur Datenrate.
-            lsb_ma: mA primär je LSB; 1.0, wenn das Signal schon in mA vorliegt.
+            lsb_ma: mA primär je LSB. Das Signal muss in LSB vorliegen, sonst wird Übersteuerung nie erkannt.
             params: Parameter, None = Startwerte.
             offset: Startwert des Offsets in LSB, None = Mittelwert des ersten Blocks.
 
@@ -441,7 +441,7 @@ def run(raw: np.ndarray, raster: Raster, lsb_ma: float, params: Params | None = 
     """Ganzer Mitschnitt eines Kanals; ein unvollständiger letzter Block entfällt.
 
     Args:
-        raw: Rohwerte in LSB (oder mA mit ``lsb_ma`` = 1).
+        raw: Rohwerte in LSB.
         raster: Raster zur Datenrate.
         lsb_ma: mA primär je LSB.
         params: Parameter, None = Startwerte.
@@ -457,25 +457,36 @@ def run(raw: np.ndarray, raster: Raster, lsb_ma: float, params: Params | None = 
 
 
 # ---------------------------------------------------------------- Mitschnitte
-def load_capture(csv_path: Path) -> tuple[dict[str, np.ndarray], Raster, np.ndarray]:
-    """CSV und JSON von capture.py: Ströme je Kanal in mA, Raster aus der gemessenen DRDY-Periode.
+def load_capture(csv_path: Path) -> tuple[dict[str, np.ndarray], dict[str, float], Raster, np.ndarray]:
+    """CSV und JSON von capture.py: Rohwerte je Kanal, Raster aus der gemessenen DRDY-Periode.
+
+    Die CSV trägt Ampere. Der Detektor vergleicht mit dem Vollausschlag des ADC, deshalb geht es mit den
+    Nennwerten der Kopfzeile und dem Korrekturfaktor (``capture.py --cal``) zurück auf ganze LSB.
 
     Args:
         csv_path: CSV-Datei; die JSON-Datei mit demselben Namen muss daneben liegen.
 
     Returns:
-        ({Kanalname: Strom in mA}, Raster, Zeitachse in s).
+        ({Kanalname: Rohwerte in LSB}, {Kanalname: mA primär je LSB}, Raster, Zeitachse in s).
 
     Raises:
         OSError: Datei fehlt.
-        KeyError: Kopfzeile ohne ``period_ns``.
+        KeyError: Kopfzeile ohne ``period_ns``, ``lsb_nv``, ``ratio`` oder ``burden_mohm``.
     """
-    header = json.loads(csv_path.with_suffix(".json").read_text(encoding="utf-8"))["header"]
+    meta = json.loads(csv_path.with_suffix(".json").read_text(encoding="utf-8"))
+    header, cal = meta["header"], meta.get("cal", {})
     with csv_path.open(encoding="utf-8") as fh:
         names = next(csv.reader(fh, delimiter=";"))
         data = np.loadtxt(fh, delimiter=";", ndmin=2)
     raster = Raster(round(1e12 / header["period_ns"]))  # Periode in ns -> Rate in mHz
-    return {n.removesuffix("_A"): data[:, i] * 1000 for i, n in enumerate(names) if i}, raster, data[:, 0]
+    # nV × Übersetzung / mΩ ergibt µA
+    nominal_ma = header["lsb_nv"] * header["ratio"] / header["burden_mohm"] / 1000
+    raw, lsb = {}, {}
+    for i, col in enumerate(names[1:], start=1):
+        name = col.removesuffix("_A")
+        lsb[name] = nominal_ma * cal.get(name.removeprefix("CH"), 1.0)
+        raw[name] = np.rint(data[:, i] * 1000 / lsb[name])
+    return raw, lsb, raster, data[:, 0]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -497,11 +508,14 @@ def main(argv: list[str] | None = None) -> int:
     params = Params(**{k: getattr(args, k) for k in asdict(Params())})
     try:
         params.check()
-        channels, raster, t = load_capture(args.csv)
-    except (OSError, KeyError, ValueError) as exc:
+        channels, lsb, raster, t = load_capture(args.csv)
+    except KeyError as exc:
+        print(f"Fehler: {exc} fehlt in der JSON-Datei", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as exc:
         print(f"Fehler: {exc}", file=sys.stderr)
         return 1
-    results = {name: run(x, raster, 1.0, params) for name, x in channels.items()}
+    results = {name: run(x, raster, lsb[name], params) for name, x in channels.items()}
     print(f"{raster.fs:.2f} SPS, {raster.n_block} Werte je Block, {len(t) / raster.fs:.2f} s")
     print("Kanal     Zeit_s  Richtung  vorher_mA  nachher_mA  max_mA  Spitze_mA  Dauer_ms  Hinweise")
     out = []
@@ -516,7 +530,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         args.json.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
     if args.plot:
-        _plot(args.plot, channels, results, raster, t)
+        _plot(args.plot, {n: x * lsb[n] for n, x in channels.items()}, results, raster, t)
     return 0
 
 

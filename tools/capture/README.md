@@ -12,6 +12,8 @@ pytest tests
 
 Die serielle Konsole muss frei sein (PuTTY/Terminal vorher schließen).
 
+`--out` ist der Name ohne Endung, Punkte darin sind erlaubt (`--out lampe_0.5A` ergibt `lampe_0.5A.csv`, `.json` und `.png`). Vorhandene Mitschnitte werden nicht überschrieben: der nächste mit demselben Namen heißt `lampe_0.5A_2`; der tatsächliche Name steht in der letzten Zeile der Ausgabe.
+
 ## Auswertung
 
 `analyse.py` rechnet aus den CSV-Dateien die Kennwerte (braucht `numpy`):

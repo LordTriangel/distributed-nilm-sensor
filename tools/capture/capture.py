@@ -22,7 +22,7 @@ Beispiele (Windows, Konsole des XIAO auf COM11)::
 
 Ergebnis: ``<out>.csv`` (Zeit in s, Strom je Kanal in A), ``<out>.json``
 (Kopfzeile und Kennwerte je Kanal) und, wenn matplotlib installiert ist,
-``<out>.png``.
+``<out>.png``. Gibt es eine davon schon, wird ``_2``, ``_3`` … angehängt.
 
 Die Umrechnung in A nutzt die Nennwerte aus der Kopfzeile (Übersetzung,
 Bürde, LSB). Mit ``--cal 0=1.012,3=0.995`` werden Korrekturfaktoren je Kanal
@@ -46,6 +46,7 @@ from pathlib import Path
 # Farbcodes und Cursorbefehle der Zephyr-Shell
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 MAINS_PERIOD_S = 0.02  # 50 Hz
+EXTS = (".csv", ".json", ".png")  # Dateien eines Mitschnitts
 
 
 class CaptureError(Exception):
@@ -219,12 +220,39 @@ def analyse(cap: Capture, cal: dict[int, float] | None = None) -> dict:
     return res
 
 
+def with_ext(base: Path, ext: str) -> Path:
+    """Endung anhängen statt ersetzen: ``with_suffix()`` hielte in ``lampe_0.5A`` das ``.5A`` für die Endung."""
+    return base.with_name(base.name + ext)
+
+
+def free_base(out: Path) -> Path:
+    """Dateinamen ohne Endung wählen, unter dem noch kein Mitschnitt liegt.
+
+    Eine Nummer statt eines Fehlers, weil der Name erst nach der Messung gebraucht wird: ein Abbruch
+    würde einen Einschaltvorgang verwerfen, der schon aufgenommen ist.
+
+    Args:
+        out: Wunschname; eine angegebene Endung .csv, .json oder .png entfällt.
+
+    Returns:
+        ``out`` oder ``out_2``, ``out_3`` …
+    """
+    if out.suffix in EXTS:
+        out = out.with_suffix("")
+    base, n = out, 1
+    while any(with_ext(base, e).exists() for e in EXTS):
+        n += 1
+        base = with_ext(out, f"_{n}")
+    return base
+
+
 def save(cap: Capture, out: Path, cal: dict[int, float] | None = None) -> dict:
     """Mitschnitt als CSV, JSON und (mit matplotlib) PNG schreiben.
 
     Args:
         cap: Mitschnitt.
-        out: Zieldatei; ihre Endung wird durch .csv, .json und .png ersetzt.
+        out: Zielname ohne Endung, .csv, .json und .png werden angehängt. Vorhandene Dateien werden
+            überschrieben; einen freien Namen liefert ``free_base()``.
         cal: Korrekturfaktor je Kanalnummer.
 
     Returns:
@@ -233,13 +261,15 @@ def save(cap: Capture, out: Path, cal: dict[int, float] | None = None) -> dict:
     amps = cap.amps(cal)
     t0 = cap.header.get("trig", -1)  # Rahmen der Auslösung, -1 = nicht ausgelöst
     t0 = t0 if t0 >= 0 else 0
-    with out.with_suffix(".csv").open("w", newline="") as fh:
+    # 8 Nachkommastellen: 1 LSB sind bei Gain 1 ≈ 9 µA, bei Gain 128 nur 70 nA. detector_ref.py rechnet
+    # aus der Datei die Rohwerte zurück und braucht sie auf 1 LSB genau (Vollausschlag).
+    with with_ext(out, ".csv").open("w", newline="") as fh:
         w = csv.writer(fh, delimiter=";")
         w.writerow(["t_s"] + [f"CH{c}_A" for c in cap.channels])
         for i in range(cap.header["frames"]):
-            w.writerow([f"{(i - t0) * cap.period_s:.6f}"] + [f"{a[i]:.6f}" for a in amps])
+            w.writerow([f"{(i - t0) * cap.period_s:.6f}"] + [f"{a[i]:.8f}" for a in amps])
     summary = {"header": cap.header, "cal": cal or {}, "kanaele": analyse(cap, cal)}
-    out.with_suffix(".json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
+    with_ext(out, ".json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
     try:
         import matplotlib
 
@@ -255,7 +285,7 @@ def save(cap: Capture, out: Path, cal: dict[int, float] | None = None) -> dict:
         ax.grid(alpha=0.3)
         ax.legend(loc="upper right")
         fig.tight_layout()
-        fig.savefig(out.with_suffix(".png"), dpi=150)
+        fig.savefig(with_ext(out, ".png"), dpi=150)
     except ImportError:
         pass
     return summary
@@ -307,6 +337,9 @@ def _check_fw_error(line: str) -> None:
 def _read_until(ser, marker: str, timeout_s: float, keep: list[str] | None = None) -> str:
     """Zeilen lesen, bis eine den gesuchten Text enthält.
 
+    ``readline()`` liefert nach seiner Zeitüberschreitung auch halbe Zeilen, etwa wenn die Firmware mitten
+    in der Ausgabe eine Pause macht. Ausgewertet wird deshalb erst ab dem Zeilenende.
+
     Args:
         ser: Serielle Schnittstelle mit ``readline()``.
         marker: Gesuchter Text.
@@ -320,18 +353,20 @@ def _read_until(ser, marker: str, timeout_s: float, keep: list[str] | None = Non
         CaptureError: Zeit abgelaufen oder Fehlermeldung der Firmware.
     """
     end = time.monotonic() + timeout_s
-    buf = ""
+    buf, line = b"", ""
     while time.monotonic() < end:
-        chunk = ser.readline().decode("utf-8", "replace")
-        if not chunk:
+        buf += ser.readline()
+        if not buf.endswith(b"\n"):
             continue
-        buf = chunk
+        # erst die ganze Zeile dekodieren: die Pause kann auch in einem Umlaut (2 Byte) liegen
+        line, buf = buf.decode("utf-8", "replace"), b""
         if keep is not None:
-            keep.append(chunk)
-        if marker in ANSI.sub("", chunk):
-            return chunk
-        _check_fw_error(chunk)
-    raise CaptureError(f"Zeitüberschreitung, '{marker}' nicht gesehen (letzte Zeile: {buf.strip()!r})")
+            keep.append(line)
+        if marker in ANSI.sub("", line):
+            return line
+        _check_fw_error(line)
+    last = buf.decode("utf-8", "replace") or line
+    raise CaptureError(f"Zeitüberschreitung, '{marker}' nicht gesehen (letzte Zeile: {last.strip()!r})")
 
 
 def serial_commands(args) -> tuple[str, str]:
@@ -415,12 +450,13 @@ def main(argv=None) -> int:
             cap = run_serial(args)
         else:
             cap = parse_lines(args.logfile.read_text(encoding="utf-8", errors="replace").splitlines())
-        summary = save(cap, args.out, parse_cal(args.cal))
+        out = free_base(args.out)
+        summary = save(cap, out, parse_cal(args.cal))
     except CaptureError as exc:
         print(f"Fehler: {exc}", file=sys.stderr)
         return 1
     print_summary(summary)
-    print(f"gespeichert: {args.out.with_suffix('.csv')}, .json" + (", .png" if args.out.with_suffix(".png").exists() else ""))
+    print(f"gespeichert: {with_ext(out, '.csv')}, .json" + (", .png" if with_ext(out, ".png").exists() else ""))
     return 0
 
 

@@ -14,6 +14,11 @@ Gedacht für kleine Ende-zu-Ende-Tests gegen ``nilm ingest`` und ``nilm timed``
   (``loss_resp``, der Pi hat dann schon geschrieben).
 - Uhrdrift der Einheit (Standard +45 ppm, gemessen am XIAO, Plan 8.1).
 - Rohdatenfenster in Stücken mit Fortsetzung an ``next_offset``.
+- Konfiguration: nennt eine Quittung einen anderen ``cfg_ver``, holt die Einheit
+  ihn mit ``GET c`` und meldet sich mit neuem Hello. Auf ihr Verhalten wirkt nur
+  ``op.max_payload``; die übrigen Werte werden gespeichert, Kalibrierung und Stand
+  auch gemeldet.
+- Aufträge in der Quittung: „Status senden“ und „Zeitabgleich jetzt“.
 
 Benötigt das Pi-Paket (``pip install -e pi``). Beispiel gegen lokale Dienste:
     nilm ingest --db /tmp/n/nilm.db --host ::1 &
@@ -30,11 +35,20 @@ import random
 import socket
 import time
 from collections import deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
+from typing import Any
 
 import aiocoap
 from aiocoap.numbers.constants import TransportTuning
 from nilm import proto
+
+BOOT_LEAD_NS = 60 * 10**9   # Laufzeit beim ersten Event: eine RMS-Reihe reicht 30 s zurück, Zeiten sind u64
+SYNC_HOLD_S = 10.0          # Pause nach einer Serie ohne Antwort (FORMAT.md 2)
+LSB_NA = 8941.0             # nA je LSB, Nennwert bei Gain 1
+
+
+class Rejected(Exception):
+    """Der Pi hat die Nutzlast mit 4.00 abgewiesen."""
 
 
 @dataclass
@@ -56,7 +70,7 @@ class SimParams:
     rms_every: int = 50            # je n Events ein RMS-Paket (30 s × 8 Kanäle)
     raw_every: int = 10            # jedes n-te Event mit Rohdatenfenster, 0 = keine
     raw_samples: int = 960         # 40 + 200 ms bei 4 kSPS
-    sync_every: int = 100          # je n Events eine Zeitabgleich-Serie, 0 = keine
+    sync_every: int = 100          # je n Events eine Serie, 0 = nie, auch nicht auf Anforderung
     sync_burst: int = 8            # Anfragen je Serie
     sync_gap_s: float = 0.15       # mittlerer Abstand, gestreut um ±20 %
     ack_timeout: float = 2.0       # Plan 4.8: mAckTimeout 2000 ms, eine Wiederholung
@@ -78,8 +92,10 @@ class SimStats:
     lost_req: int = 0
     lost_resp: int = 0
     rejected: int = 0              # nach drei 4.00 verworfen
+    bad_acks: int = 0              # 2.04 ohne lesbare oder mit falscher Quittung, wird wiederholt
+    configs: int = 0               # übernommene Konfigurationen
     raw_windows: int = 0           # vollständig quittiert
-    rms_packets: int = 0
+    rms_entries: int = 0           # RMS-Reihen; bei kleinem max_payload mehrere Pakete je Reihe
     sync_answered: int = 0
     sync_requests: int = 0
 
@@ -93,6 +109,7 @@ class _Window:
     ch: int
     t_first_us: int
     samples: list[int]
+    lsb_na: float                  # Stand beim Event: eine neue Kalibrierung ändert alte Fenster nicht
     offset: int = 0                # flüchtig, nach Neustart 0; der Pi sagt next_offset
 
 
@@ -120,6 +137,9 @@ class UnitSim:
         self.next_seq = {"e": 1, "r": 1, "s": 1}
         self.next_raw_id = 1
         self.acked_flash = 0
+        # Werkseinstellung (cfg_ver 0), Offsets wie an echten Kanälen verschieden
+        self.cfg = proto.Config(0, [proto.CfgChannel(ch, 1, 1, 1.0, self.rng.randrange(-2300, 2300))
+                                    for ch in range(proto.N_CH)], op=proto.CfgOp(max_payload=proto.MAX_PAYLOAD))
         self.rms_queue: deque[proto.Rms] = deque()
         self.raw_queue: deque[_Window] = deque()
         # flüchtig
@@ -129,16 +149,25 @@ class UnitSim:
         self.boot_mono = 0
         self.hello_due = False
         self.status_due = False
+        self.cfg_wanted = 0                      # Stand, den der Pi angekündigt hat; 0 = nichts zu holen
+        self.cfg_refused = 0                     # Stand, den die Einheit nicht annehmen kann
         self.sync_due = False
-        self.sync_seq = 0
+        self.sync_hold = 0.0                     # vorher keine Serie, Zeit nach time.monotonic()
+        self.sync_seq = 0                        # die drei Werte wie struct tsync in der Firmware
+        self.prev_seq, self.prev_t4 = proto.SEQ_NONE, 0
 
     # ------------------------------------------------------------ Uhr und Neustart
-    def now_us(self) -> int:
-        """Einheitenzeit in µs seit dem letzten Neustart, mit der eingestellten Uhrdrift."""
-        return int((time.monotonic_ns() - self.boot_mono) / 1000 * (1 + self.p.drift_ppm * 1e-6))
+    def now_us(self, mono_ns: int | None = None) -> int:
+        """Einheitenzeit in µs seit dem letzten Neustart, mit der eingestellten Uhrdrift.
+
+        Args:
+            mono_ns: Zeitpunkt nach ``time.monotonic_ns()``, None = jetzt.
+        """
+        mono_ns = time.monotonic_ns() if mono_ns is None else mono_ns
+        return int((mono_ns - self.boot_mono) / 1000 * (1 + self.p.drift_ppm * 1e-6))
 
     def reboot(self) -> None:
-        """Neustart nachbilden: neue ``boot_id``, Uhr ab 0, flüchtiger Zustand verloren.
+        """Neustart nachbilden: neue ``boot_id``, neue Uhr, flüchtiger Zustand verloren.
 
         Der Quittungsstand fällt auf den zuletzt gespeicherten zurück; bereits Quittiertes geht deshalb
         noch einmal hinaus.
@@ -146,24 +175,33 @@ class UnitSim:
         old = self.boot_id
         while self.boot_id in (0, old):          # 0 und die alte Kennung ausschließen
             self.boot_id = self.rng.getrandbits(32)
-        self.boot_mono = time.monotonic_ns()
+        self.boot_mono = time.monotonic_ns() - BOOT_LEAD_NS
         self.acked_ram = self.acked_flash        # RAM-Stand verloren
         self.acks_since_persist = 0
         self.sync_seq = 0
+        self.prev_seq, self.prev_t4 = proto.SEQ_NONE, 0
+        self.cfg_wanted = self.cfg_refused = 0
+        self.sync_hold = 0.0
         for w in self.raw_queue:
             w.offset = 0
-        self.hello_due = self.sync_due = True      # Hello und erste Serie (Plan 4.8 ANMELDEN, ZEIT)
+        self.hello_due = True                      # Hello und erste Serie (Plan 4.8 ANMELDEN, ZEIT)
+        self.sync_due = bool(self.p.sync_every)
         self.stats.boots.append(self.boot_id)
 
     # ------------------------------------------------------------ Daten erzeugen
-    def make_event(self) -> None:
+    def make_event(self, mono_ns: int | None = None) -> None:
         """Ein Schaltereignis mit Zufallswerten in ``ev_log`` legen, jedes ``raw_every``-te mit Rohdaten.
 
         Ist der Ring voll, fällt das älteste noch nicht quittierte Event weg (``stats.dropped``).
+
+        Args:
+            mono_ns: Zeitpunkt nach ``time.monotonic_ns()``, None = jetzt. Damit können mehrere Einheiten
+                dasselbe Schalten sehen.
         """
+        mono_ns = time.monotonic_ns() if mono_ns is None else mono_ns
         seq = self.next_seq["e"]
         self.next_seq["e"] += 1
-        t = self.now_us()
+        t = self.now_us(mono_ns)
         raw_id = 0
         ch = self.rng.randrange(proto.N_CH)
         if self.p.raw_every and seq % self.p.raw_every == 0:
@@ -171,15 +209,16 @@ class UnitSim:
             self.next_raw_id += 1
             # Fenster beginnt 40 ms vor dem Event, Rohwerte über den ganzen int24-Bereich
             self.raw_queue.append(_Window(self.boot_id, raw_id, ch, max(0, t - 40_000),
-                                          [self.rng.randrange(-(1 << 23), 1 << 23) for _ in range(self.p.raw_samples)]))
+                                          [self.rng.randrange(-(1 << 23), 1 << 23) for _ in range(self.p.raw_samples)],
+                                          LSB_NA * self.cfg.channels[ch].cal_gain / self.cfg.channels[ch].pga))
         i_pre = self.rng.randrange(0, 3000)
         i_post = self.rng.randrange(0, 3000)
         ev = proto.Event(t, self.rng.randrange(20, 2000), ch, 1 if i_post > i_pre else 2,
-                         proto_flags(raw_id), 1, i_pre, i_post, max(i_pre, i_post) + 50,
+                         proto_flags(raw_id), self.cfg.cfg_ver % 255, i_pre, i_post, max(i_pre, i_post) + 50,
                          4 * max(i_pre, i_post), raw_id)
         self.ev_log.append((seq, self.boot_id, ev))
         self.stats.generated.append((self.boot_id, seq))
-        self.stats.created_utc_ns.append(time.time_ns())
+        self.stats.created_utc_ns.append(time.time_ns() - (time.monotonic_ns() - mono_ns))
         first = self._first_unacked()
         if len(self.ev_log) - first > self.p.ring_events:  # Überlauf: ältester nicht quittierter fällt weg
             self.stats.dropped.append(self.ev_log[first][0])
@@ -193,7 +232,7 @@ class UnitSim:
         return i
 
     def make_rms(self) -> None:
-        """Ein RMS-Paket mit Zufallswerten einreihen: 30 Zeitpunkte zu 1 s, alle 8 Kanäle (504 Byte)."""
+        """Eine RMS-Reihe mit Zufallswerten ablegen: 30 Zeitpunkte zu 1 s, alle 8 Kanäle (504 Byte)."""
         seq = self.next_seq["r"]
         self.next_seq["r"] += 1
         values = [self.rng.randrange(0, 5000) for _ in range(30 * proto.N_CH)]
@@ -210,13 +249,13 @@ class UnitSim:
         """
         seq = self.next_seq["s"]
         self.next_seq["s"] += 1
-        chans = [proto.StatusChannel(pga=1, cal_gain=1.0, enabled=1, cal_offset=self.rng.randrange(-2300, 2300))
-                 for _ in range(proto.N_CH)] if kind == proto.STATUS_HELLO else []
+        chans = [proto.StatusChannel(c.pga, c.cal_gain, c.enabled, c.cal_offset)
+                 for c in self.cfg.channels] if kind == proto.STATUS_HELLO else []
         t = self.now_us()
         unacked = len(self.ev_log) - self._first_unacked()
         return proto.Status(
             unit_id=self.p.unit_id, boot_id=self.boot_id, seq=seq, kind=kind, state=2, reset_reason=1,
-            soc_pct=80, uptime_s=t // 1_000_000, t_now_us=t, vbat_mv=3900, cfg_ver=0, fw_ver=0x00010000,
+            soc_pct=80, uptime_s=t // 1_000_000, t_now_us=t, vbat_mv=3900, cfg_ver=self.cfg.cfg_ver, fw_ver=0x00010000,
             eh_on_pct=0, rssi_dbm=-70, parent_rloc16=0x5C00, cnt_crc=0, cnt_lost_blocks=0, cnt_chain_restart=0,
             cnt_overflow=len(self.stats.dropped) & 0xFFFF, cnt_tx_fail=self.stats.failed_posts & 0xFFFF,
             cnt_mac_retry=0, cnt_cca_fail=0, fill_ev_pct=min(100, 100 * unacked // self.p.ring_events),
@@ -224,26 +263,23 @@ class UnitSim:
             fdata_mhz=4_000_000, channels=chans)
 
     # ------------------------------------------------------------ Senden
-    async def post(self, path: str, payload: bytes) -> proto.Ack | None:
-        """Ein Austausch; None = keine (verwertbare) Antwort, später wiederholen.
+    async def _request(self, code: aiocoap.Code, path: str, payload: bytes = b"") -> aiocoap.Message | None:
+        """Ein CoAP-Austausch mit simulierten Verlusten.
 
         Args:
-            path: Ressource ``e``, ``r``, ``w`` oder ``s``.
+            code: ``aiocoap.GET`` oder ``aiocoap.POST``.
+            path: Ressource, bei ``GET`` samt Abfrage.
             payload: Kodierte Nutzlast.
 
         Returns:
-            Quittung des Pi oder None (Verlust, Zeitüberschreitung, 5.03).
-
-        Raises:
-            ValueError: Der Pi hat die Nutzlast mit 4.00 abgewiesen, oder seine Quittung ist ungültig.
+            Antwort des Pi oder None (Verlust, Zeitüberschreitung).
         """
         assert self.ctx is not None
-        self.stats.posts += 1
         if self.rng.random() < self.p.loss_req:
             self.stats.lost_req += 1
             await asyncio.sleep(0)               # andere Aufgaben laufen lassen
             return None
-        msg = aiocoap.Message(code=aiocoap.POST, payload=payload, transport_tuning=self.tuning,
+        msg = aiocoap.Message(code=code, payload=payload, transport_tuning=self.tuning,
                               uri=f"coap://{_uri_host(self.p.host)}:{self.p.coap_port}/{path}")
         try:
             resp = await asyncio.wait_for(self.ctx.request(msg).response, 3 * self.p.ack_timeout + 1)
@@ -253,16 +289,46 @@ class UnitSim:
         if self.rng.random() < self.p.loss_resp:
             self.stats.lost_resp += 1
             return None
-        if resp.code == aiocoap.CHANGED:
-            return proto.decode_ack(resp.payload)
-        if resp.code == aiocoap.BAD_REQUEST:
-            raise ValueError(f"Pi weist Nutzlast ab: {resp.payload!r}")
-        return None  # 5.03: später erneut
+        return resp
 
-    async def exchange(self, path: str, payload: bytes) -> proto.Ack | None:
+    async def post(self, path: str, payload: bytes) -> proto.Ack | None:
+        """Nutzlast senden und Quittung lesen; None = keine verwertbare Antwort, später wiederholen.
+
+        Args:
+            path: Ressource ``e``, ``r``, ``w`` oder ``s``.
+            payload: Kodierte Nutzlast.
+
+        Returns:
+            Quittung des Pi oder None (Verlust, Zeitüberschreitung, 5.03, unlesbare Quittung).
+
+        Raises:
+            Rejected: Der Pi hat die Nutzlast mit 4.00 abgewiesen.
+        """
+        self.stats.posts += 1
+        resp = await self._request(aiocoap.POST, path, payload)
+        if resp is None:
+            return None
+        if resp.code == aiocoap.BAD_REQUEST:
+            raise Rejected(repr(resp.payload))
+        if resp.code != aiocoap.CHANGED:
+            return None  # 5.03: später erneut
+        try:
+            return proto.decode_ack(resp.payload)
+        except proto.ProtoError:
+            # Kein 4.00: die Nutzlast war in Ordnung und darf nicht nach drei Versuchen verworfen werden.
+            self.stats.bad_acks += 1
+            return None
+
+    async def exchange(self, path: str, payload: bytes, expect: int | None = None) -> proto.Ack | None:
         """Wiederholt bis zur Quittung (Plan 4.8: nie verwerfen); 4.00 nach 3 Versuchen verwerfen.
 
-        Übernimmt die Flags der Quittung (Status senden, Zeitabgleich jetzt). Argumente wie ``post``.
+        Merkt die Aufträge aus der Quittung vor (Status senden, Zeitabgleich jetzt, neue Konfiguration);
+        ausgeführt werden sie in ``flush``.
+
+        Args:
+            path: Ressource wie bei ``post``.
+            payload: Kodierte Nutzlast.
+            expect: Nummer, die der Pi quittieren muss. Eine andere heißt, er hat nicht alles gespeichert.
 
         Returns:
             Quittung, oder None, wenn die Nachricht verworfen wurde (``stats.rejected``).
@@ -271,7 +337,7 @@ class UnitSim:
         while True:
             try:
                 ack = await self.post(path, payload)
-            except ValueError:
+            except Rejected:
                 bad += 1
                 if bad >= 3:
                     self.stats.rejected += 1
@@ -279,8 +345,12 @@ class UnitSim:
                 continue
             if ack is not None:
                 self.status_due |= bool(ack.flags & proto.ACK_STATUS_REQUEST)
-                self.sync_due |= bool(ack.flags & proto.ACK_SYNC_NOW)
-                return ack
+                self.sync_due |= bool(ack.flags & proto.ACK_SYNC_NOW and self.p.sync_every)
+                if ack.cfg_ver not in (0, self.cfg.cfg_ver, self.cfg_refused):
+                    self.cfg_wanted = ack.cfg_ver
+                if expect is None or ack.ack_seq == expect:
+                    return ack
+                self.stats.bad_acks += 1
             await asyncio.sleep(self.p.retry_delay)
 
     def _note_ack(self, seq: int) -> None:
@@ -297,36 +367,104 @@ class UnitSim:
                 self.ev_log.popleft()
 
     async def flush(self) -> None:
-        """Reihenfolge wie Plan 4.8: Status (Hello), Events, RMS, Rohdaten, dann Zeitabgleich.
+        """Alles Wartende senden, Rangfolge wie ``net_plan_next()`` in der Firmware.
 
-        Kehrt erst zurück, wenn alles quittiert oder verworfen ist.
+        Nach jedem Schritt wird neu entschieden, damit ein Auftrag aus einer Quittung vor den restlichen
+        Daten an die Reihe kommt. Kehrt erst zurück, wenn alles quittiert oder verworfen ist.
         """
-        if self.hello_due or self.status_due:
-            kind = proto.STATUS_HELLO if self.hello_due else proto.STATUS_REGULAR
-            self.hello_due = self.status_due = False
-            await self.exchange("s", proto.encode_status(self.status(kind)))
         while True:
-            pending = list(self.ev_log)[self._first_unacked():]
-            if not pending:
+            if self.hello_due or self.status_due:
+                await self.send_status()
+            elif self.cfg_wanted:
+                await self.fetch_config()
+            elif self._first_unacked() < len(self.ev_log):
+                await self.send_events()
+            elif self.sync_due and time.monotonic() >= self.sync_hold:
+                await self.sync_burst()
+            elif self.rms_queue:
+                await self.send_rms(self.rms_queue[0])
+                self.rms_queue.popleft()
+            elif self.raw_queue:
+                await self.send_window(self.raw_queue[0])
+                self.raw_queue.popleft()
+            else:
+                return
+
+    async def send_status(self) -> None:
+        """Hello oder regelmäßigen Status senden."""
+        kind = proto.STATUS_HELLO if self.hello_due else proto.STATUS_REGULAR
+        self.hello_due = False
+        m = self.status(kind)
+        await self.exchange("s", proto.encode_status(m), m.seq)
+        self.status_due = False                  # die Anforderung ist mit dieser Meldung erfüllt
+
+    async def fetch_config(self) -> None:
+        """Neuen Konfigurationsstand mit ``GET c`` holen (FORMAT.md 7) und übernehmen.
+
+        Kommt keine Antwort, bleibt der Auftrag stehen. Einen unlesbaren oder unzulässigen Stand (z. B.
+        ``max_payload`` unter der Länge eines Hello) merkt sich die Einheit, damit sie ihn nicht nach jeder
+        Quittung erneut holt.
+        """
+        resp = await self._request(aiocoap.GET, f"c?u={self.p.unit_id}&v={self.cfg.cfg_ver}")
+        if resp is None or resp.code == aiocoap.SERVICE_UNAVAILABLE:
+            await asyncio.sleep(self.p.retry_delay)
+            return
+        wanted, self.cfg_wanted = self.cfg_wanted, 0
+        if resp.code != aiocoap.CONTENT:         # 2.03 aktuell, 4.04 nichts hinterlegt
+            return
+        try:
+            new = proto.decode_config(resp.payload)
+        except proto.ProtoError:
+            self.cfg_refused = wanted
+            return
+        self.cfg.cfg_ver = new.cfg_ver
+        for ch in new.channels:
+            _merge(self.cfg.channels[ch.ch], ch)
+        for group in ("det", "raw", "op"):
+            _merge(getattr(self.cfg, group), getattr(new, group))
+        self.stats.configs += 1
+        self.hello_due = True                    # Kalibrierwerte stehen nur im Hello
+
+    def _room(self, fixed: int, item: int, limit: int) -> int:
+        """Zahl der Einträge, die nach ``op.max_payload`` in ein Paket passen, mindestens 1.
+
+        Args:
+            fixed: Länge des festen Teils in Byte.
+            item: Länge eines Eintrags in Byte.
+            limit: Obergrenze unabhängig von der Nutzlast.
+        """
+        return max(1, min(limit, (self.cfg.op.max_payload - fixed) // item))
+
+    async def send_events(self) -> None:
+        """Nächstes Bündel Events senden, nie über ``boot_id``-Grenzen und nie über Lücken."""
+        pending = list(self.ev_log)[self._first_unacked():]
+        boot = pending[0][1]
+        bundle: list[tuple[int, int, proto.Event]] = []
+        for e in pending[:self._room(16, proto.EVENT_REC_SIZE, self.p.bundle_max)]:
+            if e[1] != boot or (bundle and e[0] != bundle[-1][0] + 1):
                 break
-            boot = pending[0][1]
-            bundle: list[tuple[int, int, proto.Event]] = []
-            for e in pending[:self.p.bundle_max]:
-                if e[1] != boot or (bundle and e[0] != bundle[-1][0] + 1):
-                    break  # nie über boot_id-Grenzen, nie über Lücken
-                bundle.append(e)
-            m = proto.Events(self.p.unit_id, boot, bundle[0][0], len(bundle), [e[2] for e in bundle])
-            ack = await self.exchange("e", proto.encode_events(m))
-            self._note_ack(ack.ack_seq if ack else m.last_seq)
-        while self.rms_queue:
-            if await self.exchange("r", proto.encode_rms(self.rms_queue[0])) is not None:
-                self.stats.rms_packets += 1
-            self.rms_queue.popleft()
-        while self.raw_queue:
-            await self.send_window(self.raw_queue[0])
-            self.raw_queue.popleft()
-        if self.sync_due and self.p.sync_every:
-            await self.sync_burst()
+            bundle.append(e)
+        m = proto.Events(self.p.unit_id, boot, bundle[0][0], len(bundle), [e[2] for e in bundle])
+        await self.exchange("e", proto.encode_events(m), m.last_seq)
+        self._note_ack(m.last_seq)               # quittiert oder verworfen: beides nicht noch einmal
+
+    async def send_rms(self, m: proto.Rms) -> None:
+        """Eine RMS-Reihe senden, bei kleinem ``max_payload`` in mehreren Paketen.
+
+        Alle Pakete tragen dieselbe ``seq`` (sie ist die Nummer der Reihe), zeitlich aufsteigend. Der Pi
+        unterscheidet die Zeilen an ihrer Zeit.
+        """
+        k = m.ch_mask.bit_count()
+        done = 0
+        while done < m.n:
+            n = self._room(24, 2 * k, m.n - done)
+            part = proto.Rms(m.unit_id, m.boot_id, m.seq,
+                             m.t_last_us - (m.n - done - n) * m.interval_ms * 1000,
+                             m.interval_ms, n, m.ch_mask, m.values[done * k:(done + n) * k])
+            if await self.exchange("r", proto.encode_rms(part), m.seq) is None:
+                return
+            done += n
+        self.stats.rms_entries += 1
 
     async def send_window(self, w: _Window) -> None:
         """Ein Rohdatenfenster stückweise senden, bis der Pi es als vollständig quittiert.
@@ -336,9 +474,8 @@ class UnitSim:
         """
         n = len(w.samples)
         while True:
-            count = min(proto.RAW_MAX_COUNT, n - w.offset)
-            chunk = proto.RawChunk(self.p.unit_id, w.boot_id, w.raw_id, w.ch, 0, n, w.t_first_us,
-                                   8941.0,  # nA je LSB, Nennwert bei Gain 1
+            count = min(self._room(32, 3, proto.RAW_MAX_COUNT), n - w.offset)
+            chunk = proto.RawChunk(self.p.unit_id, w.boot_id, w.raw_id, w.ch, 0, n, w.t_first_us, w.lsb_na,
                                    w.offset, count, w.samples[w.offset:w.offset + count])
             ack = await self.exchange("w", proto.encode_raw(chunk))
             if ack is None:
@@ -357,45 +494,84 @@ class UnitSim:
     def _sync_burst_blocking(self) -> None:
         """Serie nach FORMAT.md 8: ``sync_burst`` Anfragen, am Ende ein Nachtrag mit dem letzten t4.
 
-        Jede Anfrage trägt die Empfangszeit t4 der letzten beantworteten Anfrage dieser Serie. Verlorene
-        Anfragen und Antworten verbrauchen ihre ``seq`` trotzdem.
+        Wie in der Firmware hängt der Takt der Anfragen nicht von den Antworten ab; zwischen zwei Anfragen
+        wird gelauscht. Verlorene Anfragen und Antworten verbrauchen ihre ``seq`` trotzdem.
         """
         fam, _, _, _, addr = socket.getaddrinfo(self.p.host, self.p.sync_port, type=socket.SOCK_DGRAM)[0]
+        before = self.stats.sync_answered
         with socket.socket(fam, socket.SOCK_DGRAM) as s:
-            s.settimeout(0.5)
-            prev_seq, prev_t4 = proto.SEQ_NONE, 0
             for _ in range(self.p.sync_burst):
-                seq = self.sync_seq
+                req = proto.SyncRequest(proto.SYNC_REQ, self.p.unit_id, self.boot_id, self.sync_seq,
+                                        self.prev_seq, 0, self.prev_t4)
                 self.sync_seq += 1
-                req = proto.SyncRequest(proto.SYNC_REQ, self.p.unit_id, self.boot_id, seq, prev_seq, 0, prev_t4)
                 self.stats.sync_requests += 1
                 if self.rng.random() >= self.p.loss_req:
                     req.t1_us = self.now_us()    # unmittelbar vor dem Senden
                     s.sendto(proto.encode_sync_request(req), addr)
-                    try:
-                        data = s.recv(64)
-                        t4 = self.now_us()
-                        rsp = proto.decode_sync_response(data)
-                        if rsp.seq == seq and self.rng.random() >= self.p.loss_resp:
-                            prev_seq, prev_t4 = seq, t4
-                            self.stats.sync_answered += 1
-                    except (TimeoutError, proto.ProtoError):
-                        pass
-                time.sleep(self.p.sync_gap_s * (0.8 + 0.4 * self.rng.random()))
-            if prev_seq != proto.SEQ_NONE:       # Nachtrag: t4 der letzten Antwort
+                self._sync_listen(s, self.p.sync_gap_s * (0.8 + 0.4 * self.rng.random()))
+            if self.stats.sync_answered > before:  # Nachtrag: t4 der letzten Antwort
                 s.sendto(proto.encode_sync_request(proto.SyncRequest(
-                    proto.SYNC_FOLLOWUP, self.p.unit_id, self.boot_id, 0, prev_seq, 0, prev_t4)), addr)
+                    proto.SYNC_FOLLOWUP, self.p.unit_id, self.boot_id, 0, self.prev_seq, 0, self.prev_t4)), addr)
+            else:                                # sonst löste ohne Zeitdienst jede Quittung eine Serie aus
+                self.sync_hold = time.monotonic() + SYNC_HOLD_S
+
+    def _sync_listen(self, s: socket.socket, duration_s: float) -> None:
+        """Antworten annehmen, bis die Zeit um ist; t4 wird sofort beim Empfang genommen."""
+        end = time.monotonic() + duration_s
+        while (left := end - time.monotonic()) > 0:
+            s.settimeout(left)
+            try:
+                data = s.recv(64)
+            except TimeoutError:
+                return
+            t4 = self.now_us()
+            if self.rng.random() >= self.p.loss_resp:
+                self._sync_response(data, t4)
+
+    def _sync_response(self, data: bytes, t4_us: int) -> bool:
+        """Antwort ihrem Austausch zuordnen, dieselben Regeln wie ``tsync_response()`` in der Firmware.
+
+        Eine verspätete Antwort gehört zu ihrer eigenen ``seq``, nicht zur zuletzt gesendeten Anfrage.
+        ``prev_seq`` bleibt über Serien stehen und beginnt nur mit einer neuen Epoche von vorn.
+
+        Args:
+            data: Empfangenes Paket.
+            t4_us: Einheitenzeit beim Empfang.
+
+        Returns:
+            False, wenn das Paket nicht zählt: unlesbar, fremd, doppelt oder überholt.
+        """
+        try:
+            rsp = proto.decode_sync_response(data)
+        except proto.ProtoError:
+            return False
+        if (rsp.unit_id, rsp.boot_id) != (self.p.unit_id, self.boot_id) or rsp.seq >= self.sync_seq:
+            return False
+        if self.prev_seq != proto.SEQ_NONE and rsp.seq <= self.prev_seq:
+            return False
+        self.prev_seq, self.prev_t4 = rsp.seq, t4_us
+        self.stats.sync_answered += 1
+        return True
 
     # ------------------------------------------------------------ Lauf
+    async def start(self) -> None:
+        """CoAP öffnen und die Einheit einschalten; gesendet wird erst mit ``flush``."""
+        self.ctx = await aiocoap.Context.create_client_context(transports=["simple6"])
+        self.reboot()
+
+    async def stop(self) -> None:
+        """CoAP schließen."""
+        if self.ctx is not None:
+            await self.ctx.shutdown()
+
     async def run(self) -> SimStats:
         """Ganzer Lauf: Events erzeugen und senden, Neustarts und Offline-Phase einstreuen.
 
         Returns:
             Zähler und erzeugte Nummern des Laufs.
         """
-        self.ctx = await aiocoap.Context.create_client_context(transports=["simple6"])
+        await self.start()
         try:
-            self.reboot()
             n = self.p.events
             restart_at = {n * (k + 1) // (self.p.restarts + 1) for k in range(self.p.restarts)}
             for i in range(n):
@@ -412,8 +588,16 @@ class UnitSim:
             self.sync_due = bool(self.p.sync_every)
             await self.flush()
         finally:
-            await self.ctx.shutdown()
+            await self.stop()
         return self.stats
+
+
+def _merge(dst: Any, src: Any) -> None:
+    """Gesetzte Felder übernehmen; None heißt „nicht übertragen“, die Einheit behält ihren Wert (FORMAT.md 7.1)."""
+    for f in fields(src):
+        value = getattr(src, f.name)
+        if value is not None:
+            setattr(dst, f.name, value)
 
 
 def proto_flags(raw_id: int) -> int:

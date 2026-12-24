@@ -150,18 +150,38 @@ def test_params_limits() -> None:
         ref.Params(w=6, g=4).check()
 
 
-def test_cli_on_capture_files(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """Kommandozeile mit Dateien wie aus capture.py: Tabelle, JSON und Exit 1 bei fehlender Datei."""
-    x = signal([Load(resistive(1000), 1)], 2) * LSB_MA / 1000
-    path = tmp_path / "last.csv"
+def write_capture(path: Path, raw: np.ndarray, cal: float = 1.0) -> None:
+    """Rohwerte von Kanal 2 als CSV und JSON ablegen, wie capture.py bei Gain 1 mit ``--cal 2=…``."""
     with path.open("w", newline="") as fh:
         w = csv.writer(fh, delimiter=";")
         w.writerow(["t_s", "CH2_A"])
-        w.writerows([f"{i / 4000:.6f}", f"{v:.6f}"] for i, v in enumerate(x))
-    path.with_suffix(".json").write_text(json.dumps({"header": {"period_ns": 250_000}}))
+        w.writerows([f"{i / 4000:.6f}", f"{v * LSB_MA * cal / 1000:.6f}"] for i, v in enumerate(raw))
+    path.with_suffix(".json").write_text(json.dumps({
+        "header": {"period_ns": 250_000, "lsb_nv": 143.051147, "ratio": 2000, "burden_mohm": 32000},
+        "cal": {"2": cal} if cal != 1 else {}}))
+
+
+def test_cli_on_capture_files(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Kommandozeile mit Dateien wie aus capture.py: Tabelle, JSON und Exit 1 bei fehlender Datei."""
+    path = tmp_path / "last_0.5A.csv"
+    write_capture(path, signal([Load(resistive(1000), 1)], 2))
     out = tmp_path / "ev.json"
     assert ref.main([str(path), "--json", str(out)]) == 0
     ev = json.loads(out.read_text())
     assert len(ev) == 1 and ev[0]["kanal"] == "CH2" and ev[0]["t_s"] == pytest.approx(1, abs=0.001)
+    assert ev[0]["i_post_ma"] == pytest.approx(1000, rel=0.005) and not ev[0]["flags"] & ref.F_OVERRANGE
     assert "steigend" in capsys.readouterr().out
     assert ref.main([str(tmp_path / "fehlt.csv")]) == 1
+
+
+@pytest.mark.parametrize("cal", [1.0, 1.012, 0.95])
+def test_cli_reports_overrange(tmp_path: Path, cal: float) -> None:
+    """Übersteuerung wird aus der Datei erkannt, auch mit Korrekturfaktor; der Strom bleibt korrigiert."""
+    path, out = tmp_path / "zu_gross.csv", tmp_path / "ev.json"
+    raw = signal([Load(resistive(80_000), 1)], 2)
+    write_capture(path, raw, cal)
+    np.testing.assert_array_equal(ref.load_capture(path)[0]["CH2"], raw)
+    assert ref.main([str(path), "--json", str(out)]) == 0
+    ev = json.loads(out.read_text())
+    assert ev[0]["flags"] & ref.F_OVERRANGE
+    assert ev[0]["i_peak_ma"] == pytest.approx((1 << 23) * LSB_MA * cal, rel=1e-3)

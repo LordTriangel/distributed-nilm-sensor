@@ -165,3 +165,37 @@ def test_acqtest_errors_abort():
     ser = FakeSerial(["uart:~$ acq run 1000 0x7 0 200 60\r\n", "Einstellung ungültig\r\n"])
     with pytest.raises(capture.CaptureError, match="Einstellung ungültig"):
         capture._read_until(ser, "CAP DONE", 5)
+
+
+def test_firmware_ausgabe_mit_pause_in_der_zeile():
+    """Bruchstücke aus readline() (Pause mitten in der Zeile, auch in einem Umlaut) ergeben ganze Zeilen."""
+    want = firmware_output([[v] for v in range(40)], mask=0x01)[1:-1]
+    stream = "\r\n".join(["höchstens 60 s", *want, ""]).encode()
+    ser = FakeSerial([])
+    ser.lines = [b"h\xc3", b"", b"\xb6", stream[3:10], b"", *stream[10:].splitlines(True)]
+    keep = []
+    assert capture._read_until(ser, "CAP END", 5, keep=keep).startswith("CAP END")
+    assert [x.strip() for x in keep] == ["höchstens 60 s", *want]
+    assert capture.parse_lines(keep).raw == [list(range(40))]
+
+
+def test_marker_und_fehler_erst_bei_ganzer_zeile():
+    """Die Fehlermeldung kommt vollständig an, und die Zeitüberschreitung nennt auch eine halbe Zeile."""
+    ser = FakeSerial(["keine Auslö", "", "sung in 2 s\r\n"])
+    with pytest.raises(capture.CaptureError, match="keine Auslösung in 2 s"):
+        capture._read_until(ser, "CAP DONE", 5)
+    with pytest.raises(capture.CaptureError, match="CAP D 00"):
+        capture._read_until(FakeSerial(["CAP D 00"]), "CAP END", 0.05)
+
+
+def test_namen_mit_punkt_und_vorhandene_dateien(tmp_path, capsys):
+    """„lampe_0.5A“ bleibt ganz, und ein zweiter Mitschnitt überschreibt den ersten nicht."""
+    log = tmp_path / "putty.log"
+    for name, value in (("lampe_0.5A", 1), ("lampe_0.7A", 2), ("lampe_0.5A", 3), ("lampe_0.5A.csv", 4)):
+        log.write_text("\n".join(firmware_output([[value]] * 80, mask=0x01)), encoding="utf-8")
+        assert capture.main(["parse", str(log), "--out", str(tmp_path / name)]) == 0
+    assert "lampe_0.5A_3.csv" in capsys.readouterr().out
+    lsb = [float((tmp_path / f"{n}.csv").read_text().splitlines()[1].split(";")[1]) / A_PER_LSB
+           for n in ("lampe_0.5A", "lampe_0.7A", "lampe_0.5A_2", "lampe_0.5A_3")]
+    assert lsb == pytest.approx([1, 2, 3, 4], abs=0.01)
+    assert (tmp_path / "lampe_0.5A_2.json").exists()
