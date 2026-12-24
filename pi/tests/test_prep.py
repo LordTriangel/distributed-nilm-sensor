@@ -152,6 +152,66 @@ def test_longer_rms_interval_is_no_gap(w: World) -> None:
     assert w.con.execute("SELECT COUNT(*) FROM measurement_gaps").fetchone()[0] == 0
 
 
+def test_plausibility_with_longer_interval(w: World) -> None:
+    """Bei 10-s-Werten enthält das Intervall des Events noch den Strom davor; verglichen wird das nächste."""
+    w.event(93, 1, 0, 2000)              # Wert bei 100 s: Mittel aus vorher und nachher
+    w.rms(range(10, 100, 10), 0)
+    w.rms(range(100, 110, 10), 1700)
+    w.rms(range(110, 200, 10), 2000)
+    prep.run(w.con, {UNIT: T0})
+    assert tuple(w.con.execute("SELECT i_rms_after_ma, plausible FROM event_checks").fetchone()) == (2000, 1)
+
+
+def open_gaps(w: World, now_s: float) -> list[tuple[float, float, str]]:
+    """Schreibt offene Lücken bis ``now_s`` fort und liefert alle Lücken in s seit ``T0``."""
+    prep.run(w.con, {}, T0 + round(now_s * S))
+    return [((r[0] - T0) / S, (r[1] - T0) / S, r[2]) for r in w.con.execute(
+        "SELECT from_utc_ns, to_utc_ns, reason FROM measurement_gaps ORDER BY from_utc_ns")]
+
+
+def seen(w: World, t_s: float) -> None:
+    """Setzt den letzten Kontakt der Einheit."""
+    w.con.execute("UPDATE units SET last_seen_utc_ns = ?", (T0 + round(t_s * S),))
+
+
+def test_open_gap_grows_and_is_replaced(w: World) -> None:
+    """Eine andauernde Lücke wächst mit jedem Lauf; der Status liefert den Grund, neue Daten das Ende."""
+    w.rms(range(1, 101), 5)
+    w.status(101, state=3)
+    prep.run(w.con, {UNIT: T0}, T0 + 130 * S)
+    assert open_gaps(w, 350) == []                                       # übliche Verzögerung der Pakete
+    assert open_gaps(w, 700) == [(100, 700, "ANALOG_AUS")]
+    assert open_gaps(w, 760) == [(100, 760, "ANALOG_AUS")]
+    w.rms(range(801, 810), 5)
+    prep.run(w.con, {UNIT: T0 + 801 * S}, T0 + 815 * S)
+    assert open_gaps(w, 820) == [(100, 800, "ANALOG_AUS")]
+
+
+def test_open_gap_without_contact_vanishes_after_resend(w: World) -> None:
+    """Ein Funkausfall ist kein Messausfall: die Lücke heißt „kein Kontakt“ und verschwindet mit den Daten."""
+    w.rms(range(1, 101), 5)
+    w.status(50, state=2)
+    seen(w, 100)
+    prep.run(w.con, {UNIT: T0})
+    assert open_gaps(w, 1000) == [(100, 1000, "kein Kontakt")]
+    seen(w, 1010)                                                        # wieder da, ältestes Paket zuerst
+    w.rms(range(101, 131), 5)
+    prep.run(w.con, {UNIT: T0 + 101 * S}, T0 + 1020 * S)
+    assert open_gaps(w, 1020) == [(130, 1020, "Daten stehen aus")]
+    w.rms(range(131, 1021), 5)
+    prep.run(w.con, {UNIT: T0 + 131 * S}, T0 + 1030 * S)
+    assert open_gaps(w, 1030) == []
+
+
+def test_open_gap_while_new_epoch_has_no_sync(w: World) -> None:
+    """Nach einem Neustart kommen Werte an, denen nur der Zeitabgleich fehlt."""
+    w.rms(range(1, 101), 5)
+    b2 = w.new_boot(2, T0 + 200 * S)
+    w.con.execute("INSERT INTO rms_1s (boot_pk, t_us, c0) VALUES (?, 1000000, 5)", (b2,))
+    seen(w, 990)
+    assert open_gaps(w, 1000) == [(100, 1000, "kein Zeitabgleich")]
+
+
 def test_three_phase_group_and_channels_set(w: World, db_path: Path) -> None:
     """Drei Phasen innerhalb von 100 ms werden eine Gruppe, auch bei nachträglicher Zuordnung."""
     ids = [w.event(10 + d, 1, 0, 4000, ch=c) for c, d in enumerate((0.0, 0.004, 0.009))]
@@ -162,6 +222,11 @@ def test_three_phase_group_and_channels_set(w: World, db_path: Path) -> None:
                          "--device", "Drehbank", "--three-phase", "1", "--phase", f"L{c + 1}"]) == 0
     got = {r[0]: r[1] for r in w.con.execute("SELECT event_id, group_event FROM event_checks")}
     assert [got[i] for i in ids] == [ids[0]] * 3 and got[late] is None
+    # Kanal 0 gehört doch nicht dazu: seine Gruppe verschwindet, die beiden anderen bilden eine neue.
+    assert cli.main(["channels", "set", str(UNIT), "0", "--db", str(db_path), "--from", "anfang",
+                     "--three-phase", "0"]) == 0
+    got = {r[0]: r[1] for r in w.con.execute("SELECT event_id, group_event FROM event_checks")}
+    assert [got[i] for i in ids] == [None, ids[1], ids[1]]
 
 
 def test_channels_set_keeps_other_fields(w: World, db_path: Path) -> None:
@@ -186,6 +251,51 @@ def test_monitor_raises_and_clears(w: World) -> None:
     assert kinds(8 * 3600 + 5) == set()
     rows = w.con.execute("SELECT kind, cleared_utc_ns IS NOT NULL FROM alerts").fetchall()
     assert len(rows) == 4 and all(r[1] for r in rows)
+
+
+def test_no_time_warning_only_for_current_epoch(w: World, db_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Events einer beendeten Epoche ohne Zeitabgleich warnen nicht mehr, stehen aber in ``nilm status``."""
+    e = w.event(10, 1, 0, 1000)
+    w.con.execute("UPDATE events SET t_start_utc_ns = NULL WHERE id = ?", (e,))
+    w.status(10)
+    now = T0 + 7200 * S
+    assert "zeit" in {a.kind for a in monitor.evaluate(w.con, now)}
+    current = w.new_boot(2, T0 + 100 * S)
+    w.status(110, boot_pk=current)
+    w.new_boot(3, T0 + 200 * S)          # noch ältere Epoche, deren Daten erst jetzt aus dem Flash kommen
+    assert monitor.current_boot(w.con, UNIT) == current
+    assert "zeit" not in {a.kind for a in monitor.evaluate(w.con, now)}
+    cli.main(["status", "--db", str(db_path)])
+    assert "Events ohne UTC-Zeit: 1, davon 1 aus früheren Epochen" in capsys.readouterr().out
+
+
+def test_unexpected_restart(w: World, db_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Ein Watchdog-Neustart warnt 24 h lang, Einschalten nie; ``nilm status`` nennt Zeit und Grund."""
+    w.con.execute("UPDATE boots SET reset_reason = 1")
+    w.status(60, uptime_s=60)
+    assert "neustart" not in {a.kind for a in monitor.evaluate(w.con, T0 + 120 * S)}
+    b2 = w.new_boot(2, T0 + 3600 * S)
+    w.con.execute("UPDATE boots SET reset_reason = 3 WHERE boot_pk = ?", (b2,))
+    w.status(3620, boot_pk=b2, uptime_s=30, soc_pct=255, rssi_dbm=127)
+    alerts = {a.kind: a.text for a in monitor.evaluate(w.con, T0 + 4000 * S)}
+    assert alerts["neustart"] == "1 unerwartete Neustarts in 24 h, zuletzt Watchdog"
+    assert "neustart" not in {a.kind for a in monitor.evaluate(w.con, T0 + (3590 + 86400) * S)}
+    cli.main(["status", "--db", str(db_path)])
+    out = capsys.readouterr().out
+    assert f"letzter Neustart {cli._time(T0 + 3590 * S)}: Watchdog" in out
+    assert "Akku – (" in out and "Funk –," in out
+
+
+def test_status_shows_open_gap(w: World, db_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """``nilm status`` unterscheidet eine andauernde von einer beendeten Lücke."""
+    now = db.now_ns()
+    w.status(0)
+    w.con.executemany("INSERT INTO rms_1s (boot_pk, t_us, t_utc_ns, c0) VALUES (?, ?, ?, 1)",
+                      [(w.boot, k * 1_000_000, now - (7200 - k) * S) for k in (*range(60), *range(120, 180))])
+    prep.run(w.con, {UNIT: now - 7200 * S}, now)
+    cli.main(["status", "--db", str(db_path)])
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if "keine Messung" in ln]
+    assert len(lines) == 2 and "dauert an" in lines[0] and "dauert an" not in lines[1]
 
 
 def test_export_csv_and_parquet(w: World, tmp_path: Path, db_path: Path) -> None:

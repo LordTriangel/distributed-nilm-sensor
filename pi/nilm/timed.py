@@ -125,11 +125,12 @@ class TimeServer:
             addr: Absender, Ziel der Antwort.
             t2: Empfangszeit in ns UTC.
 
-        Unlesbare Pakete und Anfragen bei nicht synchroner Uhr bleiben ohne Antwort und werden nur
-        gezählt. Auf einen Nachtrag (type 3) wird nie geantwortet.
+        Unlesbare Pakete, Pakete mit unmöglichen Einheitenzeiten und Anfragen bei nicht synchroner Uhr
+        bleiben ohne Antwort und werden nur gezählt. Auf einen Nachtrag (type 3) wird nie geantwortet.
         """
         try:
             req = proto.decode_sync_request(data)
+            _check_times(req)
         except proto.ProtoError as exc:
             self.invalid += 1
             log.debug("ungültige Anfrage von %s: %s", addr[0], exc)
@@ -150,11 +151,18 @@ class TimeServer:
         self._queue.put(Exchange(req, t2, t3, addr[0]))
 
     def serve_forever(self) -> None:
-        """Empfängt, bis ``shutdown`` gerufen wird, und schreibt dann noch alle wartenden Austausche."""
+        """Empfängt, bis ``shutdown`` gerufen wird, und schreibt dann noch alle wartenden Austausche.
+
+        Raises:
+            RuntimeError: Der Schreib-Thread ist ausgefallen. Der Dienst endet dann, damit systemd ihn neu
+                startet; weiter zu antworten, ohne zu speichern, bliebe unbemerkt.
+        """
         self._writer.start()
         log.info("nilm-timed hört auf Port %d", self.port)
         try:
             while not self._stop.is_set():
+                if not self._writer.is_alive():
+                    raise RuntimeError("Schreib-Thread ausgefallen, siehe Log")
                 try:
                     data, addr, t2 = self._recv()
                 except TimeoutError:
@@ -176,7 +184,16 @@ class TimeServer:
 
         Eigene Datenbankverbindung, weil ``sqlite3`` eine Verbindung an ihren Thread bindet.
         """
-        con = db.connect(self.db_path, self.raw_path)
+        # Legt ein anderer Dienst die Datenbank gerade erst an, scheitert der Wechsel in den WAL-Modus trotz
+        # busy_timeout mit „database is locked“. Nach fünf Versuchen endet der Thread und mit ihm der Dienst.
+        for left in reversed(range(5)):
+            try:
+                con = db.connect(self.db_path, self.raw_path)
+                break
+            except sqlite3.OperationalError:
+                if not left:
+                    raise
+                time.sleep(0.5)
         try:
             while True:
                 # Auf den ersten Eintrag warten, dann alles mitnehmen, was inzwischen da ist: war die
@@ -198,6 +215,8 @@ class TimeServer:
         Args:
             con: Verbindung des Schreib-Threads.
             items: Austausche in der Reihenfolge ihres Eintreffens.
+
+        Lässt sich ein einzelner Austausch nicht speichern, wird nur dieser verworfen.
         """
         while True:
             try:
@@ -208,6 +227,27 @@ class TimeServer:
             except sqlite3.OperationalError:  # gesperrt länger als busy_timeout: nichts verlieren
                 log.exception("Schreiben in sync_exchanges fehlgeschlagen, neuer Versuch in 1 s")
                 time.sleep(1)
+            except Exception:  # Fehler in den Daten: Wiederholen hilft nicht, der Thread muss weiterlaufen
+                if len(items) == 1:
+                    log.exception("Austausch verworfen: %s", items[0])
+                    return
+                # Die Transaktion ist zurückgerollt. Einzeln schreiben, damit nur der fehlerhafte fehlt.
+                for x in items:
+                    self._write(con, [x])
+                return
+
+
+def _check_times(req: proto.SyncRequest) -> None:
+    """Prüft die Einheitenzeiten, die gespeichert würden (Grenze ``db.T_US_MAX``).
+
+    Der Codec lässt den ganzen u64-Bereich zu (FORMAT.md 8), die Datenbank nicht.
+
+    Raises:
+        proto.ProtoError: ``range``.
+    """
+    if (req.type == proto.SYNC_REQ and req.t1_us > db.T_US_MAX) or \
+            (req.prev_seq != proto.SEQ_NONE and req.prev_t4_us > db.T_US_MAX):
+        raise proto.ProtoError("range", f"t1 = {req.t1_us} µs, prev_t4 = {req.prev_t4_us} µs")
 
 
 def write_exchange(con: sqlite3.Connection, x: Exchange) -> None:

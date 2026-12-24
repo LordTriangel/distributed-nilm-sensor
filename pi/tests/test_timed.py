@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from conftest import LOOPBACK, vector_bytes
 from nilm import db, proto
-from nilm.timed import TimeServer, kernel_clock_synchronised
+from nilm.timed import Exchange, TimeServer, kernel_clock_synchronised
 
 FAKE_T3 = 42  # auffälliger Wert: so ist erkennbar, welche Zeit aus der eingesetzten Uhr stammt
 
@@ -105,3 +105,37 @@ def test_invalid_and_old_version_ignored(server: Running) -> None:
 def test_kernel_clock_check_runs() -> None:
     """Der Aufruf von adjtimex stürzt nicht ab; das Ergebnis hängt vom Rechner ab."""
     assert isinstance(kernel_clock_synchronised(), bool)
+
+
+def test_impossible_times_are_dropped(server: Running, db_path: Path) -> None:
+    """Zeiten, die SQLite nicht fasst, werden nicht beantwortet; der Dienst speichert danach weiter."""
+    for bad in (req(0, t1=1 << 63), req(1, prev_seq=0, t1=1, prev_t4=(1 << 64) - 1)):
+        server.client.sendto(proto.encode_sync_request(bad), server.addr)
+    # Beim Nachtrag zählt t1 nicht, ohne prev_seq auch t4 nicht (FORMAT.md 8).
+    assert server.ask(req(2, t1=7, prev_t4=1 << 63)) is not None
+    server.ask(req(0, prev_seq=2, t1=1 << 63, prev_t4=9, typ=proto.SYNC_FOLLOWUP))
+    server.stop()
+    con = db.connect(db_path)
+    assert [tuple(r) for r in con.execute("SELECT seq, t1_us, t4_us FROM sync_exchanges")] == [(2, 7, 9)]
+    assert server.srv.invalid == 2
+
+
+def test_writer_survives_a_bad_row(db_path: Path) -> None:
+    """Ein nicht speicherbarer Austausch kostet nur sich selbst, nicht die übrigen im selben Stoß."""
+    items = [Exchange(req(seq, t1=t1), 1, 2, "x") for seq, t1 in ((0, 5), (1, 1 << 63), (2, 6))]
+    con = db.connect(db_path)
+    server = Running(db_path, synced=True)
+    server.srv._write(con, items)
+    server.srv._queue.put(items[1])            # und im laufenden Thread
+    assert server.ask(req(3, t1=8)) is not None
+    server.stop()
+    assert [r[0] for r in con.execute("SELECT seq FROM sync_exchanges ORDER BY seq")] == [0, 2, 3]
+
+
+def test_service_ends_when_writer_is_dead(tmp_path: Path) -> None:
+    """Ohne Schreib-Thread darf der Dienst nicht weiter antworten; systemd startet ihn neu."""
+    srv = TimeServer(tmp_path / "fehlt" / "nilm.db", host=LOOPBACK, port=0, sync_check=lambda: True)
+    srv._write_loop = lambda: None  # type: ignore[method-assign]
+    srv._writer = threading.Thread(target=srv._write_loop)
+    with pytest.raises(RuntimeError, match="Schreib-Thread"):
+        srv.serve_forever()

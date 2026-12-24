@@ -21,6 +21,11 @@ BUSY_TIMEOUT_MS = 5000  # so lange wartet ein Schreiber auf die Sperre eines and
 # Datenart in ingest_state (Plan 6.3)
 KIND_EVENTS, KIND_RMS, KIND_RAW, KIND_STATUS = 1, 2, 3, 4
 
+# [Festlegung] Größte glaubhafte Einheitenzeit in µs, rund 142 Jahre Laufzeit. Das Protokoll erlaubt u64, SQLite
+# speichert aber nur bis 2^63 − 1, und nilm-proc muss die Zeit in ns auf eine UTC-Zeit addieren können. Ein
+# größerer Wert stammt aus einem beschädigten Paket.
+T_US_MAX = 1 << 52
+
 # Migrationen je Datei und Zielversion. Eine neue Version hängt hier eine
 # SQL-Datei an, alte Einträge bleiben unverändert.
 _MIGRATIONS_MAIN = {1: "schema.sql", 2: "migrate_2.sql"}

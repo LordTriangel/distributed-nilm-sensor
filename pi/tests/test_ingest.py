@@ -11,7 +11,7 @@ import aiocoap
 import pytest
 from conftest import LOOPBACK, free_udp_port, vector_bytes
 from nilm import db, proto
-from nilm.ingest import Ingest, Server, _Post
+from nilm.ingest import SYNC_STALE_NS, Ingest, Server, _Post
 
 T0 = 1_798_200_000_000_000_000  # UTC in ns, 25.12.2026 12:00
 
@@ -201,6 +201,10 @@ def test_coap_roundtrip(db_path: Path) -> None:
             resp = await client.request(aiocoap.Message(
                 code=aiocoap.GET, uri=f"coap://{host}:{port}/c?u=1&v=0")).response
             assert resp.code == aiocoap.NOT_FOUND
+            for query in ("v=0", "u=x", "u=99999999999999999999"):      # ohne oder mit unsinnigem u
+                resp = await client.request(aiocoap.Message(
+                    code=aiocoap.GET, uri=f"coap://{host}:{port}/c?{query}")).response
+                assert resp.code == aiocoap.BAD_REQUEST
         finally:
             await client.shutdown()
             await server.stop()
@@ -208,3 +212,77 @@ def test_coap_roundtrip(db_path: Path) -> None:
         assert count(con, "SELECT COUNT(*) FROM events") == 3
 
     asyncio.run(run())
+
+
+def test_gap_before_first_number(ing: Ingest) -> None:
+    """Eine neue Einheit zählt ab 1 (FORMAT.md 1.4): beginnt der Empfang bei 8, fehlen 7."""
+    ing.events(events_payload(8, 2))
+    assert tuple(ing.con.execute("SELECT last_seq, gap_count, gap_seqs FROM ingest_state").fetchone()) == (9, 1, 7)
+
+
+def test_rms_packets_sharing_a_number(ing: Ingest) -> None:
+    """Eine Reihe in drei Paketen gleicher Nummer: alle Zeilen da, keine Lücke, auch bei Wiederholung."""
+    parts = [proto.encode_rms(proto.Rms(1, 7, 1, last * 1_000_000, 1000, 10, 0b11, list(range(20))))
+             for last in (10, 20, 30)]
+    for p in (*parts, parts[1]):
+        assert ing.rms(p).ack_seq == 1
+    ing.rms(proto.encode_rms(proto.Rms(1, 7, 2, 40_000_000, 1000, 10, 0b11, [0] * 20)))
+    assert [r[0] for r in ing.con.execute("SELECT t_us FROM rms_1s ORDER BY t_us")] == \
+        [k * 1_000_000 for k in range(1, 41)]
+    assert tuple(ing.con.execute("SELECT last_seq, gap_seqs FROM ingest_state").fetchone()) == (2, 0)
+
+
+@pytest.mark.parametrize("bad", [1 << 63, (1 << 64) - 1])
+def test_impossible_times_are_refused(ing: Ingest, bad: int) -> None:
+    """Zeiten, die SQLite nicht fasst, ergeben 4.00, nicht einen Fehler am Pi."""
+    st = dataclasses.replace(proto.decode_status(vector_bytes("status_regular")), t_now_us=bad)
+    ev = proto.Event(bad, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0)
+    for handler, payload in (
+            (ing.events, proto.encode_events(proto.Events(1, 7, 1, 1, [ev]))),
+            (ing.rms, proto.encode_rms(proto.Rms(1, 7, 1, bad, 1000, 1, 1, [0]))),
+            (ing.raw, proto.encode_raw(dataclasses.replace(raw_chunk(0, 160), t_first_us=bad))),
+            (ing.status, proto.encode_status(st))):
+        post = _Post.__new__(_Post)
+        post.handler = handler
+        assert post._handle(payload, None)[0] == aiocoap.BAD_REQUEST
+    assert count(ing.con, "SELECT COUNT(*) FROM boots") == 0
+
+
+@pytest.mark.parametrize("lsb", [float("nan"), float("inf"), float("-inf")])
+def test_raw_scale_must_be_finite(ing: Ingest, lsb: float) -> None:
+    """Ein Fenster ohne brauchbaren Maßstab wird abgewiesen."""
+    with pytest.raises(proto.ProtoError, match="lsb_na"):
+        ing.raw(proto.encode_raw(dataclasses.replace(raw_chunk(0, 160), lsb_na=lsb)))
+
+
+@pytest.mark.parametrize(("op", "status_min", "sync_min"), [
+    (None, 25, 15),                                                              # nichts hinterlegt
+    (proto.CfgOp(status_interval_s=60, sync_interval_s=60), 25, 15),             # nie unter den Mindestwerten
+    (proto.CfgOp(status_interval_s=3600, sync_interval_s=1800), 150, 45)])       # 2,5 × 60 min, 1,5 × 30 min
+def test_ack_flag_thresholds(ing: Ingest, op: proto.CfgOp | None, status_min: int, sync_min: int) -> None:
+    """Die Flags kommen erst nach der Grenze und richten sich nach den hinterlegten Intervallen."""
+    minute = 60 * 10**9
+    with db.write_tx(ing.con):
+        bp = db.ensure_boot(ing.con, 1, 7, T0)
+        ing.con.execute("INSERT INTO sync_exchanges (boot_pk, seq, t2_utc_ns) VALUES (?, 0, ?)", (bp, T0))
+        ing.con.execute("INSERT INTO status_log (boot_pk, seq, received_utc_ns) VALUES (?, 1, ?)", (bp, T0))
+        if op is not None:
+            ing.con.execute("INSERT INTO config_versions VALUES (1, 1, 0, ?)",
+                            (proto.encode_config(proto.Config(1, op=op)),))
+    assert SYNC_STALE_NS == 15 * minute
+    for limit, flag in ((status_min, proto.ACK_STATUS_REQUEST), (sync_min, proto.ACK_SYNC_NOW)):
+        assert not ing._ack(1, 1, T0 + limit * minute).flags & flag
+        assert ing._ack(1, 1, T0 + limit * minute + 1).flags & flag
+
+
+def test_ack_limits_follow_a_new_config(ing: Ingest) -> None:
+    """Ein neuer Stand wirkt sofort, ein unlesbarer führt auf die Mindestwerte zurück."""
+    def put(ver: int, payload: bytes) -> tuple[int, int]:
+        """Legt einen Stand ab und liefert die Grenzen."""
+        ing.con.execute("INSERT INTO config_versions VALUES (?, 1, 0, ?)", (ver, payload))
+        return ing._stale_limits(1, ver)
+
+    default = ing._stale_limits(1, None)
+    long = proto.encode_config(proto.Config(1, op=proto.CfgOp(sync_interval_s=3600)))
+    assert put(1, long) == (default[0], 5400 * 10**9)
+    assert put(2, b"\xff") == default

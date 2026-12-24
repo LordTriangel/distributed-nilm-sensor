@@ -14,7 +14,7 @@ Gemeinsame Optionen hinter dem Unterbefehl: --db, --raw-db, -v.
     nilm sync report [UNIT]          Güte des Zeitabgleichs je Epoche
     nilm channel measure|scan|recommend   Funkkanäle messen (nur messend, kein Umzug)
     nilm backup ZIEL                 stimmige Sicherung beider Datenbanken
-    nilm config push UNIT DATEI      Konfiguration (JSON) als neuen cfg_ver ablegen
+    nilm config push UNIT DATEI      Änderung (JSON) mit dem letzten Stand zusammenführen und ablegen
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from . import chan, db, export, monitor, prep, proto
+from . import chan, config, db, export, monitor, prep
 
 DEFAULT_DB = os.environ.get("NILM_DB", "/var/lib/nilm/nilm.db")  # Ort laut setup.sh
 
@@ -107,40 +107,46 @@ def cmd_units(args: argparse.Namespace) -> int:
     for r in rows:
         print(f"{r['unit_id']:>4}  {r['last_seen_utc_ns'] or '-':>20}  {r['boots']:>7}  {r['events']:>6}  "
               f"{r['no_time']:>9}  {r['lost'] or 0:>7}  {r['state'] if r['state'] is not None else '-':>7}  "
-              f"{r['vbat_mv'] or '-':>7}  {r['soc_pct'] if r['soc_pct'] is not None else '-':>3}  "
+              f"{r['vbat_mv'] or '-':>7}  {r['soc_pct'] if r['soc_pct'] not in (None, 255) else '-':>3}  "
               f"{r['pwr_flags'] if r['pwr_flags'] is not None else '-':>3}")
     return 0
 
 
 def cmd_config_push(args: argparse.Namespace) -> int:
-    """Liest eine Konfiguration als JSON (Felder wie proto.Config, ohne cfg_ver) und legt sie ab.
+    """``nilm config push``: führt eine JSON-Datei mit dem letzten Stand zusammen und legt ihn ab.
 
     Args:
-        args: ``unit`` und ``file``.
+        args: ``unit``, ``file`` und ``replace``.
 
-    Der neue ``cfg_ver`` ist der höchste der Einheit plus 1. Kodiert wird vor dem Einfügen, eine
-    ungültige Konfiguration wird deshalb nicht gespeichert.
+    Rückgabewert 1 mit einer Meldung, wenn die Datei unlesbar ist oder die Einheit die Konfiguration
+    ablehnen würde; dann wird nichts gespeichert.
     """
-    fields = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    try:
+        change = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:  # ValueError: kein JSON oder kein UTF-8
+        print(f"{args.file}: {exc}", file=sys.stderr)
+        return 1
     con = _connect(args)
     try:
-        with db.write_tx(con):
-            ver = con.execute("SELECT COALESCE(MAX(cfg_ver), 0) + 1 FROM config_versions WHERE unit_id = ?",
-                              (args.unit,)).fetchone()[0]
-            payload = proto.encode_config(proto.config_from_dict({**fields, "cfg_ver": ver}))
-            con.execute("INSERT INTO config_versions (cfg_ver, unit_id, created_utc_ns, payload) VALUES (?, ?, ?, ?)",
-                        (ver, args.unit, db.now_ns(), payload))
+        cfg, payload = config.push(con, args.unit, change, args.replace)
+    except config.ConfigError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     finally:
         con.close()
-    print(f"Einheit {args.unit}: cfg_ver {ver} ({len(payload)} Byte), wird mit der nächsten Quittung angekündigt")
+    print(f"Einheit {args.unit}: cfg_ver {cfg.cfg_ver} ({len(payload)} Byte), wird mit der nächsten Quittung angekündigt")
+    if gains := [str(c.ch) for c in cfg.channels if c.cal_gain is not None]:
+        print(f"Hinweis: enthält cal_gain für Kanal {', '.join(gains)}; die Einheit übernimmt ihn als im aktuellen "
+              "ADC-Modus kalibriert")
     return 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
     """``nilm status``: zeigt Warnungen und den Zustand jeder Einheit.
 
-    Rückgabewert 1, wenn Warnungen bestehen (für eigene Skripte). Je Einheit erscheinen Zustand,
-    Speicher, Zähler und die letzten drei Lücken der vergangenen 7 Tage. Die Warnungen werden frisch bestimmt, nur ihr Beginn stammt aus ``alerts``.
+    Rückgabewert 1, wenn Warnungen bestehen (für eigene Skripte). Je Einheit erscheinen letzter Neustart,
+    Events ohne UTC-Zeit, Zustand, Speicher, Zähler und die letzten drei Lücken der vergangenen 7 Tage. Die
+    Warnungen werden frisch bestimmt, nur ihr Beginn stammt aus ``alerts``.
     """
     con = _connect(args)
     now = db.now_ns()
@@ -154,20 +160,33 @@ def cmd_status(args: argparse.Namespace) -> int:
     for u in con.execute("SELECT * FROM units ORDER BY unit_id").fetchall():
         print(f"\nEinheit {u['unit_id']} {u['name'] or ''} {u['location'] or ''}".rstrip()
               + f", letzter Kontakt {_time(u['last_seen_utc_ns'])}")
+        boot = monitor.current_boot(con, u["unit_id"])
+        if boot is not None:
+            reason = con.execute("SELECT reset_reason FROM boots WHERE boot_pk = ?", (boot,)).fetchone()[0]
+            print(f"  letzter Neustart {_time(monitor.boot_start(con, boot))}: {monitor.reset_text(reason)}")
+        # Alle Epochen: die einer beendeten Epoche lösen keine Warnung mehr aus, fehlen aber im Export.
+        n, old = con.execute(
+            "SELECT COUNT(*), COALESCE(SUM(e.boot_pk IS NOT ?), 0) FROM events e JOIN boots b ON b.boot_pk = e.boot_pk "
+            "WHERE b.unit_id = ? AND e.t_start_utc_ns IS NULL", (boot, u["unit_id"])).fetchone()
+        if n:
+            print(f"  Events ohne UTC-Zeit: {n}, davon {old} aus früheren Epochen")
         st = monitor.latest_status(con, u["unit_id"])
         if st is None:
             print("  noch kein Statuspaket")
             continue
-        print(f"  {monitor.state_text(st['state'])}, Akku {_val(st['soc_pct'], '%')} ({_val(st['vbat_mv'], 'mV')}), "
-              f"Funk {_val(st['rssi_dbm'], 'dBm')}, Platine {_val(st['temp_c'], '°C')}")
+        print(f"  {monitor.state_text(st['state'])}, Akku {_val(_known(st['soc_pct'], 255), '%')} ({_val(st['vbat_mv'], 'mV')}), "
+              f"Funk {_val(_known(st['rssi_dbm'], 127), 'dBm')}, Platine {_val(st['temp_c'], '°C')}")
         print(f"  Speicher: Events {_val(st['fill_ev_pct'], '%')}, RMS {_val(st['fill_rms_pct'], '%')}, "
               f"Rohdaten {_val(st['fill_raw_pct'], '%')}")
         print(f"  Zähler: Sendefehler {_val(st['cnt_tx_fail'])}, MAC-Wiederholungen {_val(st['cnt_mac_retry'])}, "
               f"Kanal belegt {_val(st['cnt_cca_fail'])}, CRC {_val(st['cnt_crc'])}, "
               f"verlorene Blöcke {_val(st['cnt_lost_blocks'])}, überschrieben {_val(st['cnt_overflow'])}")
+        last = prep.last_rms(con, u["unit_id"])
         for g in con.execute("SELECT * FROM measurement_gaps WHERE unit_id = ? AND to_utc_ns > ? "
                              "ORDER BY from_utc_ns DESC LIMIT 3", (u["unit_id"], now - 7 * 86400 * 10**9)):
-            print(f"  keine Messung {_time(g['from_utc_ns'])} bis {_time(g['to_utc_ns'])}: {g['reason']}")
+            # Hinter dem letzten Wert liegt nur die andauernde Lücke; ihr Ende ist der letzte Lauf von nilm-proc.
+            end = "dauert an" if last is not None and g["to_utc_ns"] > last else f"bis {_time(g['to_utc_ns'])}"
+            print(f"  keine Messung ab {_time(g['from_utc_ns'])}, {end}: {g['reason']}")
     last = con.execute("SELECT MAX(ts_utc_ns) FROM channel_scans").fetchone()[0]
     if last:
         print(f"\nLetzte Kanalmessung {_time(last)}, Auswertung mit: nilm channel recommend")
@@ -183,6 +202,11 @@ def _time(ns: int | None) -> str:
 def _val(v: Any, unit: str = "") -> str:
     """Wert mit Einheit für die Ausgabe, None als Gedankenstrich."""
     return "–" if v is None else f"{v} {unit}".rstrip()
+
+
+def _known(v: int | None, unknown: int) -> int | None:
+    """None statt des Werts, der im Paket „unbekannt“ bedeutet (FORMAT.md 6: SoC 255, RSSI 127)."""
+    return None if v == unknown else v
 
 
 # Spalten von channels, die man auf der Kommandozeile setzen kann.
@@ -223,7 +247,7 @@ def cmd_channels_set(args: argparse.Namespace) -> int:
             con.execute(f"INSERT OR REPLACE INTO channels ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
                         tuple(row.values()))
         # Ruhestrom und Gerät wirken auf Ein/Aus und Phasengruppen, auch rückwirkend
-        prep.run(con, {args.unit: start})
+        prep.run(con, {args.unit: start}, db.now_ns())
     finally:
         con.close()
     print(f"Einheit {args.unit} Kanal {args.ch}: Zuordnung gilt ab {_time(start) if start else 'Anfang'}")
@@ -410,9 +434,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser("config", help="Konfiguration der Einheiten")
     csub = c.add_subparsers(dest="config_cmd", required=True)
-    s = add("push", "neue Konfiguration für eine Einheit ablegen", csub)
+    s = add("push", "Änderung für eine Einheit ablegen, zusammengeführt mit dem letzten Stand", csub)
     s.add_argument("unit", type=int)
     s.add_argument("file", help="JSON, z. B. {\"op\": {\"sync_interval_s\": 120}}")
+    s.add_argument("--replace", action="store_true",
+                   help="neu beginnen: nur die Werte aus der Datei, ohne den letzten Stand")
     s.set_defaults(fn=cmd_config_push)
 
     add("status", "Warnungen und Zustand der Einheiten").set_defaults(fn=cmd_status)

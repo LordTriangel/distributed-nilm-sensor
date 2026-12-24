@@ -267,7 +267,9 @@ def scan_local(ot: OtCtl, rounds: int, pause_s: float, scan_ms: int = 200) -> di
 def p90(values: list[int]) -> int:
     """90-%-Wert einer Messreihe: höchstens jeder zehnte Wert liegt darüber."""
     s = sorted(values)
-    return s[min(len(s) - 1, int(0.9 * len(s)))]
+    # Nächstliegender Rang, ⌈0,9 · n⌉ ab 1 gezählt; ganzzahlig gerechnet. Bei 10 Werten der neunte, nicht der
+    # Höchstwert, sonst sagte die Zahl nichts Neues.
+    return s[(9 * len(s) + 9) // 10 - 1]
 
 
 def wifi_distance(ch: int) -> int:

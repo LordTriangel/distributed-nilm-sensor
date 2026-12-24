@@ -11,8 +11,10 @@ CREATE TABLE IF NOT EXISTS event_checks (       -- Einordnung und Plausibilität
 CREATE TABLE IF NOT EXISTS measurement_gaps (   -- „keine Messung“: hier fehlt die Dauerreihe
   unit_id        INTEGER NOT NULL REFERENCES units,
   from_utc_ns    INTEGER NOT NULL,              -- letzter vorhandener Wert vor der Lücke
-  to_utc_ns      INTEGER NOT NULL,              -- Beginn des ersten Intervalls danach
-  reason         TEXT NOT NULL,                 -- Zustand der Einheit, 'Neustart' oder 'Daten fehlen'
+  to_utc_ns      INTEGER NOT NULL,              -- Beginn des ersten Intervalls danach; dauert die Lücke an,
+                                                -- der letzte Lauf von nilm-proc
+  reason         TEXT NOT NULL,                 -- Zustand der Einheit, 'Neustart' oder 'Daten fehlen'; vorläufig
+                                                -- auch 'kein Kontakt', 'kein Zeitabgleich', 'Daten stehen aus'
   PRIMARY KEY (unit_id, from_utc_ns)
 );
 CREATE TABLE IF NOT EXISTS alerts (             -- Überwachung, eine Zeile je Auftreten

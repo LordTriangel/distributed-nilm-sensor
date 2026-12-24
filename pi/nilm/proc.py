@@ -10,9 +10,16 @@ Ablauf je boot_pk:
 3. Stützpunkt je Serie: Einheitenzeit (t1 + t4)/2, UTC (t2 + t3)/2, Laufzeit.
 4. Stückweise lineares Modell: je Abschnitt zwischen zwei Stützpunkten eine
    gewichtete Gerade (Gewicht 1/Laufzeit²) über die Stützpunkte im Fenster
-   ±30 min um die Mitte des Abschnitts; davor und dahinter extrapoliert.
+   ±30 min um die Mitte des Abschnitts; davor und dahinter extrapoliert. Liegen
+   die beiden begrenzenden Stützpunkte weiter auseinander, wird allein zwischen
+   ihnen interpoliert.
 5. Events und RMS-Zeilen umrechnen; ein Event gilt als endgültig, sobald ein
-   späterer Stützpunkt existiert (utc_final = 1).
+   späterer Stützpunkt existiert (utc_final = 1). RMS-Zeilen werden neu gerechnet,
+   solange sich ihr Abschnitt noch ändert.
+6. Zuletzt die geänderten Abschnitte speichern. Bricht ein Lauf vorher ab, findet
+   der nächste dieselben Änderungen wieder und holt alles nach.
+
+Epochen, zu denen seit dem letzten Lauf nichts dazukam, werden übersprungen.
 
 Ein Laufintervall (systemd-Timer, 60 s) ruft ``run_once`` auf.
 """
@@ -35,7 +42,8 @@ OUTLIER_WINDOW = 20                 # Plan 6.4: Median über die letzten 20 Seri
 OUTLIER_FACTOR = 1.3  # Grenze relativ zum Median, greift bei kurzen Laufzeiten
 OUTLIER_ADD_US = 5_000  # Grenze absolut (5 ms), greift bei Medianen über ≈ 17 ms
 FIT_HALF_WINDOW_US = 30 * 60 * 1_000_000  # ±30 min in µs (Plan 6.4)
-EXTRAP_RATE_FIT = 5e-6              # [Festlegung] Unsicherheit der Rate beim Extrapolieren, ≥ 2 Punkte
+EXTRAP_RATE_FIT = 5e-6              # [Festlegung] Unsicherheit der Rate beim Extrapolieren, ≥ 2 Punkte,
+                                    # und in langen Lücken zwischen zwei Stützpunkten
 EXTRAP_RATE_SINGLE = 100e-6         # [Festlegung] nur 1 Punkt: Rate unbekannt (gemessen bis +51 ppm, Plan 8.1)
 T_END = (1 << 63) - 1  # offenes Ende des letzten Abschnitts: größte Ganzzahl in SQLite
 CHUNK = 1000                        # Zeilen je Transaktion (Plan 6.2)
@@ -107,18 +115,15 @@ def select_points(exchanges: list[tuple[int, int, int, int, int]]) -> tuple[list
     return points, burst_of, used
 
 
-def _fit(points: list[Point], center: float) -> tuple[int, float, float, int]:
-    """Gewichtete Gerade über das Fenster ±30 min um center.
+def _fit(win: list[Point], center: float) -> tuple[int, float, float, int]:
+    """Gewichtete Gerade durch die Stützpunkte eines Fensters.
 
     Liefert (UTC bei center in ns, Steigung b in ns/µs, Reststreuung in µs, Zahl der Punkte).
 
     Args:
-        points: alle Stützpunkte der Epoche, mindestens einer.
+        win: Stützpunkte im Fenster, mindestens einer.
         center: Mitte des Fensters in Einheitenzeit, µs.
     """
-    win = [p for p in points if abs(p.x_us - center) <= FIT_HALF_WINDOW_US]
-    if not win:  # Abschnitt länger als das Fenster: nächster Stützpunkt
-        win = [min(points, key=lambda p: abs(p.x_us - center))]
     y_ref = win[0].y_ns  # klein rechnen, damit float64 die ns trägt
     xs = [p.x_us - center for p in win]
     ys = [float(p.y_ns - y_ref) for p in win]
@@ -151,31 +156,37 @@ def build_segments(points: list[Point], epoch_closed: bool = False) -> list[Segm
     if not points:
         return []
     pts = sorted(points, key=lambda p: p.x_us)
-    x_last = pts[-1].x_us
+    xs = [p.x_us for p in pts]
+    x_last = xs[-1]
 
-    def seg(lo: int, hi: int, center: float, rtt: float, extrapolated_end: bool = False) -> Segment:
+    def seg(lo: int, hi: int, i: int, j: int, extrapolated_end: bool = False) -> Segment:
         """Passt die Gerade für einen Abschnitt an und verpackt sie als ``Segment``.
 
         Args:
             lo: Beginn in µs.
             hi: Ende in µs.
-            center: Mitte des Regressionsfensters in µs.
-            rtt: Laufzeit in µs, die für die Unsicherheit zählt.
+            i: Nummer des begrenzenden Stützpunkts davor.
+            j: Nummer des begrenzenden Stützpunkts danach; am Rand derselbe wie i.
             extrapolated_end: True beim offenen letzten Abschnitt; der bleibt vorläufig.
         """
-        utc_c, b, resid, n = _fit(pts, center)
+        center = (xs[i] + xs[j]) / 2
+        # xs ist sortiert: die Grenzen des Fensters per Halbierung suchen statt alle Punkte zu prüfen. Die
+        # begrenzenden Punkte i und j gehören immer dazu; bei einer Lücke über 60 min lägen sie sonst beide
+        # außerhalb und die Rate wäre unbekannt.
+        a = min(bisect.bisect_left(xs, center - FIT_HALF_WINDOW_US), i)
+        e = max(bisect.bisect_right(xs, center + FIT_HALF_WINDOW_US), j + 1)
+        utc_c, b, resid, n = _fit(pts[a:e], center)
         us0 = round(center)
         # endgültig, wenn kein späterer Stützpunkt mehr ins Fenster fallen kann
         final = epoch_closed or (not extrapolated_end and x_last > center + FIT_HALF_WINDOW_US)
         # b ist die Steigung in ns je µs, Nennwert 1000; die Abweichung davon wird als ppb gespeichert.
         return Segment(lo, hi, utc_c + round(b * (us0 - center)), us0, round((b / 1000 - 1) * 1e9),
-                       resid, n, final, rtt)
+                       resid, n, final, max(pts[i].rtt_us, pts[j].rtt_us))
 
-    out = [seg(0, math.floor(pts[0].x_us), pts[0].x_us, pts[0].rtt_us)]
-    for p, q in zip(pts, pts[1:]):
-        out.append(seg(math.floor(p.x_us), math.floor(q.x_us), (p.x_us + q.x_us) / 2,
-                       max(p.rtt_us, q.rtt_us)))
-    out.append(seg(math.floor(x_last), T_END, x_last, pts[-1].rtt_us, extrapolated_end=True))
+    k = len(pts) - 1
+    out = [seg(0, math.floor(xs[0]), 0, 0)]
+    out += [seg(math.floor(xs[i]), math.floor(xs[i + 1]), i, i + 1) for i in range(k)]
+    out.append(seg(math.floor(x_last), T_END, k, k, extrapolated_end=True))
     return out
 
 
@@ -206,49 +217,89 @@ class ClockModel:
             t_us: Einheitenzeit in µs.
 
         Die Unsicherheit ist die Wurzel aus Reststreuung² + (Laufzeit/2)² (Plan 6.4 Punkt 4). Außerhalb der
-        Stützpunkte wächst sie zusätzlich mit dem Abstand mal der angenommenen Unsicherheit der Rate.
+        Stützpunkte wächst sie zusätzlich mit dem Abstand mal der angenommenen Unsicherheit der Rate, in einer
+        Lücke von mehr als 60 min mit dem Abstand zum näheren der beiden Stützpunkte: die Gerade trifft dort
+        beide genau, sagt aber nichts darüber, wie die Uhr dazwischen gelaufen ist.
         """
         s = self.segments[max(0, bisect.bisect_right(self._starts, t_us) - 1)]
         unc = math.hypot(s.resid_rms_us, s.rtt_us / 2)
         outside = max(self.x_first - t_us, t_us - self.x_last, 0)
         if outside:
             unc += outside * (EXTRAP_RATE_FIT if s.n_points >= 2 else EXTRAP_RATE_SINGLE)
+        elif s.to_us - s.from_us > 2 * FIT_HALF_WINDOW_US:
+            unc += min(t_us - s.from_us, s.to_us - t_us) * EXTRAP_RATE_FIT
         return s.utc(t_us), round(unc), t_us <= self.x_last
 
 
 # ---------------------------------------------------------------- Datenbank
-def update_boot(con: sqlite3.Connection, boot_pk: int, epoch_closed: bool) -> ClockModel | None:
-    """Schätzt das Uhrmodell einer Epoche neu und speichert es (eine Transaktion).
+# Austausche mit allen vier Zeitstempeln: t4 kommt erst mit dem Folgepaket, der jüngste fehlt also oft noch.
+_COMPLETE = "t1_us IS NOT NULL AND t2_utc_ns IS NOT NULL AND t3_utc_ns IS NOT NULL AND t4_us IS NOT NULL"
+
+
+def _has_work(con: sqlite3.Connection, boot_pk: int, epoch_closed: bool) -> bool:
+    """True, wenn seit dem letzten Lauf etwas zu dieser Epoche dazukam.
 
     Args:
-        con: Verbindung zu nilm.db; schreibt ``burst`` und ``used`` in ``sync_exchanges`` und
-            ersetzt die Zeilen der Epoche in ``clock_segments``.
+        con: Verbindung zu nilm.db, wird nur gelesen.
+        boot_pk: Epoche.
+        epoch_closed: True, wenn es eine spätere Epoche der Einheit gibt.
+
+    Neu ist ein vollständiger Austausch ohne Seriennummer, ein Datensatz ohne UTC-Zeit (auch spät aus dem
+    Flash nachgesendet) oder der Abschluss der Epoche, der alle Abschnitte endgültig macht.
+    """
+    # +boot_pk hält SQLite vom Index über boot_pk ab: Events ohne UTC-Zeit gibt es wenige, sie stehen im Index
+    # events_utc beieinander, während die Epoche Hunderttausende Events haben kann.
+    return bool(con.execute(
+        f"SELECT EXISTS (SELECT 1 FROM sync_exchanges WHERE boot_pk = :b AND burst IS NULL AND {_COMPLETE}) "
+        "OR EXISTS (SELECT 1 FROM events WHERE +boot_pk = :b AND t_start_utc_ns IS NULL) "
+        "OR EXISTS (SELECT 1 FROM rms_1s WHERE boot_pk = :b AND t_utc_ns IS NULL) "
+        "OR (:closed AND EXISTS (SELECT 1 FROM clock_segments WHERE boot_pk = :b AND final = 0))",
+        {"b": boot_pk, "closed": epoch_closed}).fetchone()[0])
+
+
+def update_boot(con: sqlite3.Connection, boot_pk: int, epoch_closed: bool) -> tuple[int, int, int | None]:
+    """Schätzt das Uhrmodell einer Epoche neu, rechnet ihre Daten um und speichert die Änderungen.
+
+    Args:
+        con: Verbindung zu nilm.db; schreibt die UTC-Spalten von ``events`` und ``rms_1s``, dann ``burst`` und
+            ``used`` in ``sync_exchanges`` und die Zeilen der Epoche in ``clock_segments``.
         boot_pk: Epoche.
         epoch_closed: True, wenn es eine spätere Epoche der Einheit gibt.
 
     Returns:
-        Das Modell oder None, wenn die Epoche keinen vollständigen Austausch hat.
+        (umgerechnete Events, umgerechnete RMS-Zeilen, früheste UTC-Zeit unter neuen oder verschobenen Daten).
+        Ohne vollständigen Austausch (0, 0, None): die Daten bleiben ohne UTC-Zeit (Plan 6.4 Punkt 7).
     """
-    # Nur vollständige Austausche: t4 kommt erst mit dem Folgepaket, der jüngste fehlt also oft noch.
-    rows = con.execute(
-        "SELECT seq, t1_us, t2_utc_ns, t3_utc_ns, t4_us FROM sync_exchanges WHERE boot_pk = ? AND "
-        "t1_us IS NOT NULL AND t2_utc_ns IS NOT NULL AND t3_utc_ns IS NOT NULL AND t4_us IS NOT NULL "
-        "ORDER BY t1_us", (boot_pk,)).fetchall()
-    points, burst_of, used = select_points([tuple(r) for r in rows])
+    rows = con.execute(f"SELECT seq, t1_us, t2_utc_ns, t3_utc_ns, t4_us, burst, used FROM sync_exchanges "
+                       f"WHERE boot_pk = ? AND {_COMPLETE} ORDER BY t1_us", (boot_pk,)).fetchall()
+    points, burst_of, used = select_points([tuple(r)[:5] for r in rows])
     model = ClockModel.from_points(points, epoch_closed)
-    segments = model.segments if model else []
-    with db.write_tx(con):
-        con.executemany("UPDATE sync_exchanges SET burst = ?, used = 0 WHERE boot_pk = ? AND seq = ?",
-                        [(b, boot_pk, r["seq"]) for b, r in zip(burst_of, rows)])
-        con.executemany("UPDATE sync_exchanges SET used = 1 WHERE boot_pk = ? AND seq = ?",
-                        [(boot_pk, s) for s in used])
-        con.execute("DELETE FROM clock_segments WHERE boot_pk = ?", (boot_pk,))
-        con.executemany(
-            "INSERT INTO clock_segments (boot_pk, from_us, to_us, utc0_ns, us0, rate_ppb, resid_rms_us, "
-            "n_points, final) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            [(boot_pk, s.from_us, s.to_us, s.utc0_ns, s.us0, s.rate_ppb, round(s.resid_rms_us), s.n_points,
-              int(s.final)) for s in segments])
-    return model
+    if model is None:
+        return 0, 0, None
+    old = {r["from_us"]: tuple(r) for r in con.execute(
+        "SELECT from_us, to_us, utc0_ns, us0, rate_ppb, resid_rms_us, n_points, final FROM clock_segments "
+        "WHERE boot_pk = ?", (boot_pk,))}
+    new = {s.from_us: (s.from_us, s.to_us, s.utc0_ns, s.us0, s.rate_ppb, round(s.resid_rms_us), s.n_points,
+                       int(s.final)) for s in model.segments}
+    # Verglichen wird gegen den Stand der letzten Umrechnung. Ändert sich ein Abschnitt, müssen seine
+    # RMS-Zeilen neu gerechnet werden, auch wenn dazwischen Stunden ohne Zeitabgleich lagen.
+    changed = [new[k] for k in new if new[k] != old.get(k)]
+    n_ev, first_ev = _convert_events(con, boot_pk, model)
+    n_rms, first_rms = _convert_rms(con, boot_pk, model, min((c[0] for c in changed), default=T_END))
+    # Erst jetzt speichern: nach einem Abbruch weiter oben zählen dieselben Abschnitte wieder als geändert.
+    used_set = set(used)
+    marks = [(b, int(r["seq"] in used_set), boot_pk, r["seq"]) for b, r in zip(burst_of, rows)
+             if (b, int(r["seq"] in used_set)) != (r["burst"], r["used"])]
+    gone = [(boot_pk, k) for k in old if k not in new]
+    if marks or changed or gone:
+        with db.write_tx(con):
+            con.executemany("UPDATE sync_exchanges SET burst = ?, used = ? WHERE boot_pk = ? AND seq = ?", marks)
+            con.executemany("DELETE FROM clock_segments WHERE boot_pk = ? AND from_us = ?", gone)
+            con.executemany(
+                "INSERT OR REPLACE INTO clock_segments (boot_pk, from_us, to_us, utc0_ns, us0, rate_ppb, "
+                "resid_rms_us, n_points, final) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [(boot_pk, *c) for c in changed])
+    return n_ev, n_rms, min((t for t in (first_ev, first_rms) if t is not None), default=None)
 
 
 def _convert_events(con: sqlite3.Connection, boot_pk: int, model: ClockModel) -> tuple[int, int | None]:
@@ -278,24 +329,25 @@ def _convert_events(con: sqlite3.Connection, boot_pk: int, model: ClockModel) ->
     return len(rows), min(changed, default=None)
 
 
-def _convert_rms(con: sqlite3.Connection, boot_pk: int, model: ClockModel) -> tuple[int, int | None]:
+def _convert_rms(con: sqlite3.Connection, boot_pk: int, model: ClockModel,
+                 since: int) -> tuple[int, int | None]:
     """Trägt ``t_utc_ns`` in ``rms_1s`` ein, in Stücken von ``CHUNK`` Zeilen je Transaktion.
 
     Args:
         con: Verbindung zu nilm.db.
         boot_pk: Epoche.
         model: Uhrmodell der Epoche.
+        since: Beginn des frühesten geänderten Abschnitts in Einheitenzeit, µs. Alle Zeilen ab hier werden
+            neu gerechnet, davor nur die noch ohne UTC-Zeit.
 
     Returns:
         (umgerechnete Zeilen, früheste UTC-Zeit in ns unter den neuen Zeilen oder None).
     """
-    # Neu umrechnen: noch ohne UTC, oder im Bereich, den neue Stützpunkte noch verändern
-    since = model.x_last - FIT_HALF_WINDOW_US
     rows = con.execute("SELECT t_us, t_utc_ns FROM rms_1s WHERE boot_pk = ? AND (t_utc_ns IS NULL OR t_us >= ?)",
                        (boot_pk, since)).fetchall()
     new = [r["t_us"] for r in rows if r["t_utc_ns"] is None]
     for i in range(0, len(rows), CHUNK):
-        upd = [(model.to_utc(r[0])[0], boot_pk, r[0]) for r in rows[i:i + CHUNK]]
+        upd = [(utc, boot_pk, r[0]) for r in rows[i:i + CHUNK] if (utc := model.to_utc(r[0])[0]) != r[1]]
         with db.write_tx(con):
             con.executemany("UPDATE rms_1s SET t_utc_ns = ? WHERE boot_pk = ? AND t_us = ?", upd)
     # Als neu zählen nur Zeilen, die vorher keine UTC-Zeit hatten; kleine Verschiebungen der übrigen lösen
@@ -303,18 +355,20 @@ def _convert_rms(con: sqlite3.Connection, boot_pk: int, model: ClockModel) -> tu
     return len(rows), model.to_utc(min(new))[0] if new else None
 
 
-def run_once(con: sqlite3.Connection) -> dict[str, int]:
+def run_once(con: sqlite3.Connection, now: int | None = None) -> dict[str, int]:
     """Ein Durchlauf über alle Epochen; liefert Zähler für das Log.
 
     Args:
         con: Verbindung zu nilm.db mit angehängter raw.db.
+        now: Bezugszeit für andauernde Lücken und Warnungen in ns UTC; ohne Angabe die aktuelle Zeit.
 
     Returns:
-        ``boots``, ``boots_without_sync``, ``events``, ``rms`` (umgerechnete Zeilen), ``gaps``,
+        ``boots`` und ``boots_without_sync`` (alle Epochen), ``events``, ``rms`` (umgerechnete Zeilen), ``gaps``,
         ``cycles`` und ``alerts``.
 
     Mehrere kurze Schreibtransaktionen. Bricht der Lauf ab, holt der nächste den Rest nach.
     """
+    now = db.now_ns() if now is None else now
     stats = {"boots": 0, "boots_without_sync": 0, "events": 0, "rms": 0}
     # Alle Epochen; closed = 1, wenn von derselben Einheit eine später gesehene Epoche existiert.
     boots = con.execute(
@@ -323,22 +377,24 @@ def run_once(con: sqlite3.Connection) -> dict[str, int]:
     dirty: dict[int, int] = {}   # je Einheit: ab hier gibt es neue Daten mit UTC-Zeit
     # Epochen einzeln umrechnen; dirty sammelt je Einheit die früheste Zeit, ab der prep neu rechnet.
     for boot_pk, unit_id, closed in boots:
-        model = update_boot(con, boot_pk, bool(closed))
         stats["boots"] += 1
-        if model is None:
-            stats["boots_without_sync"] += 1  # Events bleiben ohne UTC (Plan 6.4 Punkt 7)
+        if not _has_work(con, boot_pk, bool(closed)):
             continue
-        for key, convert in (("events", _convert_events), ("rms", _convert_rms)):
-            n, first = convert(con, boot_pk, model)
-            stats[key] += n
-            if first is not None:
-                dirty[unit_id] = min(first, dirty.get(unit_id, first))
+        n_ev, n_rms, first = update_boot(con, boot_pk, bool(closed))
+        stats["events"] += n_ev
+        stats["rms"] += n_rms
+        if first is not None:
+            dirty[unit_id] = min(first, dirty.get(unit_id, first))
+    stats["boots_without_sync"] = con.execute(
+        "SELECT COUNT(*) FROM boots WHERE boot_pk NOT IN (SELECT boot_pk FROM clock_segments)").fetchone()[0]
     with db.write_tx(con):  # fs_hz der Rohdatenfenster nachtragen, sobald ein Status mit Datenrate da ist
         con.execute(
             "UPDATE raw.raw_windows SET fs_hz = (SELECT s.fdata_mhz / 1000.0 FROM status_log s "
             "WHERE s.boot_pk = raw_windows.boot_pk AND s.fdata_mhz > 0 ORDER BY s.seq DESC LIMIT 1) "
-            "WHERE fs_hz IS NULL")
-    stats |= prep.run(con, dirty)
-    stats["alerts"] = len(monitor.update(con))
+            # Ohne passenden Status nichts anfassen: jedes UPDATE schreibt die ganze Zeile samt BLOB neu.
+            "WHERE fs_hz IS NULL AND EXISTS (SELECT 1 FROM status_log s "
+            "WHERE s.boot_pk = raw_windows.boot_pk AND s.fdata_mhz > 0)")
+    stats |= prep.run(con, dirty, now)
+    stats["alerts"] = len(monitor.update(con, now))
     log.info("proc: %s", stats)
     return stats

@@ -30,6 +30,12 @@ def test_parsers() -> None:
     assert chan.parse_reports("Energy: 00050000 -85 -79 -60 -90\n", [16, 18]) == {16: -60, 18: -79}
 
 
+def test_p90_is_nearest_rank() -> None:
+    """Bei 10 Messungen der neunte Wert, nicht der Höchstwert; einzelne Werte bleiben sie selbst."""
+    assert chan.p90([-90] * 9 + [-40]) == -90
+    assert [chan.p90(list(range(1, n + 1))) for n in (1, 2, 9, 10, 11, 20)] == [1, 2, 9, 9, 10, 18]
+
+
 def test_error_despite_exit_code_zero(ot: chan.OtCtl) -> None:
     """Ein Fehler von ot-ctl fällt auf, obwohl der Rückgabewert 0 ist."""
     with pytest.raises(chan.OtError, match="InvalidCommand"):
