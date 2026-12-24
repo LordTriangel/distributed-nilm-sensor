@@ -23,25 +23,31 @@ from synth import LSB_MA, Load, motor, ramp, resistive, signal, smps, transforme
 HERE = Path(__file__).resolve().parent
 SENSOR = HERE.parents[2] / "firmware" / "sensor"
 CC = shutil.which(os.environ.get("CC", "cc"))
-RATES = [4_000_000, 3_906_250]
-RAW_MAX, CH = 960, 8
+RATES = [4_000_000, 3_906_250]  # mHz, Raster 80/40 und 78/39
+RAW_MAX, CH = 960, 8            # DET_RAW_MAX, DET_CH aus det_core.h
 
 pytestmark = pytest.mark.skipif(CC is None, reason="kein C-Compiler")
 
 
 class HostEvent(ct.Structure):
+    """Gegenstück zu ``struct host_event`` in det_host.c, Reihenfolge und Typen müssen gleich sein."""
+
     _fields_ = [(n, ct.c_double) for n in ("t_start_us", "i_pre", "i_post", "i_os", "i_peak")] + [
         (n, ct.c_int32) for n in ("start", "dur_ms", "ch", "kind", "flags", "raw_n", "raw_first")] + [
         ("raw_t_us", ct.c_double)]
 
 
 class HostOut(ct.Structure):
+    """Gegenstück zu ``struct host_out`` in det_host.c, Reihenfolge und Typen müssen gleich sein."""
+
     _fields_ = [("ev", ct.POINTER(HostEvent)), ("raw", ct.POINTER(ct.c_int32)), ("rms", ct.POINTER(ct.c_float))] + [
         (n, ct.c_int32) for n in ("max_ev", "n_ev", "max_rms", "n_rms", "keep_slots")]
 
 
 @dataclass
 class Out:
+    """Ergebnis des C-Kerns: Events, Rohdatenfenster (Zeile = Event), 1-s-Werte in mA, Zähler."""
+
     events: list[HostEvent]
     raw: np.ndarray
     rms: np.ndarray
@@ -50,6 +56,7 @@ class Out:
 
 @pytest.fixture(scope="session")
 def lib(tmp_path_factory: pytest.TempPathFactory) -> ct.CDLL:
+    """Rechenkern und Brücke einmal je Testlauf übersetzen (Warnungen sind Fehler) und laden."""
     so = tmp_path_factory.mktemp("det") / "det_host.so"
     src = SENSOR / "src"
     subprocess.run([CC, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", f"-I{src / 'det'}",
@@ -60,6 +67,20 @@ def lib(tmp_path_factory: pytest.TempPathFactory) -> ct.CDLL:
 
 def run_c(lib: ct.CDLL, chans: list[np.ndarray], fs_mhz: int, *, bad: np.ndarray | None = None,
           gaps: tuple[int, ...] = (), raw_max: int = 200, keep: bool = False) -> Out:
+    """Signal durch den C-Kern schicken.
+
+    Args:
+        lib: Bibliothek aus der Fixture.
+        chans: Rohwerte je Kanal in LSB; fehlende Kanäle sind 0.
+        fs_mhz: Datenrate in mHz.
+        bad: Je Abtastwert True = falsches CRC, für alle Kanäle.
+        gaps: Nummern der Blöcke, vor denen eine Lücke liegt.
+        raw_max: Rohdatenfenster je Stunde.
+        keep: True = Fenster nie freigeben, wie bei vollem Flash.
+
+    Returns:
+        Kopien der Ausgabefelder.
+    """
     r = ref.Raster(fs_mhz)
     n_blk = len(chans[0]) // r.n_block
     n = n_blk * r.n_block
@@ -77,11 +98,13 @@ def run_c(lib: ct.CDLL, chans: list[np.ndarray], fs_mhz: int, *, bad: np.ndarray
     assert lib.host_run(ct.c_uint32(fs_mhz), ct.c_uint16(r.n_half), ct.c_uint16(r.n_rms_1s), ct.c_float(LSB_MA),
                         ct.c_uint32(raw_max), x.ctypes.data_as(ct.c_void_p), b.ctypes.data_as(ct.c_void_p),
                         g.ctypes.data_as(ct.c_void_p), ct.c_uint32(n_blk), ct.byref(out), st) == 0
+    # Reihenfolge wie struct det_stats
     names = ("events", "discarded", "no_slot", "quota", "gaps", "bad_frames")
     return Out(list(ev[:out.n_ev]), raw, rms[:out.n_rms], dict(zip(names, st)))
 
 
 def run_ref(x: np.ndarray, fs_mhz: int, bad: np.ndarray | None = None, gaps: tuple[int, ...] = ()) -> ref.Result:
+    """Dasselbe für einen Kanal mit der Python-Referenz; Argumente wie ``run_c``."""
     r = ref.Raster(fs_mhz)
     det = ref.Detector(r, LSB_MA)
     for b in range(len(x) // r.n_block):
@@ -93,6 +116,7 @@ def run_ref(x: np.ndarray, fs_mhz: int, bad: np.ndarray | None = None, gaps: tup
 
 
 def same(c: HostEvent, p: ref.Event) -> None:
+    """Ein Event beider Fassungen vergleichen; F_RAW kennt nur die Firmware."""
     assert abs(c.start - p.start) <= 1 and c.kind == p.kind
     assert c.flags & ~ref.F_RAW == p.flags
     assert abs(c.dur_ms - p.dur_ms) <= 1
@@ -119,6 +143,10 @@ def mixed_loads(seed: int) -> list[list[Load]]:
 @pytest.mark.parametrize("fs_mhz", RATES)
 @pytest.mark.parametrize("seed", range(6))
 def test_same_events_and_rms(lib: ct.CDLL, fs_mhz: int, seed: int) -> None:
+    """Gleiche Events und 1-s-Werte auf allen acht Kanälen zugleich, mit verschiedenen Offsets.
+
+    Mindestens 12 Events, damit der Vergleich nicht mit leeren Listen besteht.
+    """
     chans = [signal(ld, 10, fs_mhz / 1000, seed=seed * 10 + i, offset_lsb=300.0 * i - 900)
              for i, ld in enumerate(mixed_loads(seed))]
     out = run_c(lib, chans, fs_mhz)
@@ -136,6 +164,7 @@ def test_same_events_and_rms(lib: ct.CDLL, fs_mhz: int, seed: int) -> None:
 
 @pytest.mark.parametrize("fs_mhz", RATES)
 def test_same_after_gap_and_bad_frames(lib: ct.CDLL, fs_mhz: int) -> None:
+    """Lücken in Ruhe und im Übergang sowie 1 % falsche Rahmen führen in beiden Fassungen zum Gleichen."""
     x = signal([Load(resistive(2000), 1.003, 3.5), Load(motor(1000), 4.2), Load(resistive(5000), 5.1)], 7, fs_mhz / 1000)
     bad = np.random.default_rng(3).random(len(x)) < 0.01
     x[bad] = 8_000_000
@@ -150,10 +179,12 @@ def test_same_after_gap_and_bad_frames(lib: ct.CDLL, fs_mhz: int) -> None:
 
 
 def test_event_time_and_raw_window(lib: ct.CDLL) -> None:
+    """Startzeit passt zum Abtastwert, das Fenster beginnt 160 Werte (40 ms) davor und trägt Rohwerte."""
     x = signal([Load(resistive(3000), 1.0071, 3.0042)], 5)
     out = run_c(lib, [x], 4_000_000)
     assert len(out.events) == 2
     for i, e in enumerate(out.events):
+        # 250 µs je Wert, Anker beginnt bei 1 s; der Wert k ist am Ende seiner Periode fertig (k + 1)
         assert e.t_start_us == pytest.approx(1e6 + (e.start + 1) * 250, abs=1.5)
         assert e.flags & ref.F_RAW and e.raw_n == RAW_MAX and e.raw_first == e.start - 160
         assert e.raw_t_us == pytest.approx(e.t_start_us - 160 * 250, abs=1.5)
@@ -168,6 +199,7 @@ def test_long_transition_keeps_start_time(lib: ct.CDLL) -> None:
 
 
 def test_raw_windows_limited(lib: ct.CDLL) -> None:
+    """Stundengrenze oder kein freies Fenster: nur die Rohdaten entfallen, nie das Event."""
     loads = [Load(resistive(1000), 0.5 + i, 1.0 + i) for i in range(12)]
     x = signal(loads, 13)
     out = run_c(lib, [x], 4_000_000, raw_max=5)
@@ -177,6 +209,7 @@ def test_raw_windows_limited(lib: ct.CDLL) -> None:
 
 
 def test_discarded_trigger_frees_slot(lib: ct.CDLL) -> None:
+    """Verworfene Auslösungen geben ihr Fenster zurück, sonst wären nach acht alle belegt."""
     loads = [Load(resistive(1000), 0.5 + 0.7 * i, 0.55 + 0.7 * i) for i in range(12)]
     out = run_c(lib, [signal(loads, 10)], 4_000_000)
     assert out.events == [] and out.stats["discarded"] == 12 and out.stats["no_slot"] == 0

@@ -1,8 +1,13 @@
 # Messlauf F: Ausfall des Parent/Leaders, Neustart der Einheit, Ausfall des Border Routers
+# Aufruf: rejoin.ps1 (ohne Argumente, etwa 8 min)
+# Voraussetzungen wie phase.ps1. Auswertung auf dem Pi im Lauf F_rejoin; die MARK-Zeilen tragen
+# die Pi-Zeit, damit sich die Schritte den CSV-Dateien zuordnen lassen.
 $py = 'C:\ncs\toolchains\5f5ef0cea0\opt\bin\python.exe'
 $t = 'C:\nilm\distributed-nilm-sensor\tools\meshtest\sercmd.py'
 $pi = 'pi@192.168.178.95'
+# Zeitpunkt eines Schritts in Pi-Zeit ausgeben
 function Mark($what) { $ts = ssh -o BatchMode=yes $pi "date +%s.%N"; "MARK $ts $what" }
+# Zustand des XIAO: Rolle, Parent und die Zähler aus "mt stat"
 function Xstat { & $py $t COM9 "ot state" "ot parent" "mt stat" | Select-String -Pattern '^(child|router|leader|detached|disabled)|Rloc|unit|sync tx' }
 
 # XIAO als SED an den nice!nano zwingen (Pi vorübergehend sperren), danach Filter aus

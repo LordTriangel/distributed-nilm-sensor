@@ -12,15 +12,17 @@ import numpy as np
 import pytest
 from synth import LSB_MA, Load, motor, ramp, resistive, signal, smps, transformer
 
-RATES = [4_000_000, 3_906_250]
+RATES = [4_000_000, 3_906_250]  # mHz
 
 
 def detect(loads: list[Load], dur: float, fs_mhz: int = 4_000_000, **kw) -> ref.Result:
+    """Signal aus Lasten erzeugen und auswerten; kw geht an ``synth.signal``."""
     return ref.run(signal(loads, dur, fs_mhz / 1000, **kw), ref.Raster(fs_mhz), LSB_MA)
 
 
 @pytest.mark.parametrize(("fs_mhz", "block", "half", "sec"), [(4_000_000, 80, 40, 4000), (3_906_250, 78, 39, 3906)])
 def test_raster(fs_mhz: int, block: int, half: int, sec: int) -> None:
+    """Raster für 4,000 und 3,906 kSPS, damit nirgends fest mit 4000/80/40 gerechnet wird."""
     r = ref.Raster(fs_mhz)
     assert (r.n_block, r.n_half, r.n_rms_1s) == (block, half, sec)
 
@@ -46,6 +48,7 @@ def test_resistive_steps_time_and_current(fs_mhz: int, rms_ma: float) -> None:
 @pytest.mark.parametrize("fs_mhz", RATES)
 @pytest.mark.parametrize("wave", [smps(200, 30), smps(1000, 60), motor(3000), transformer(1000)])
 def test_inrush_loads_first_event_exact(fs_mhz: int, wave) -> None:
+    """Lasten mit Einschaltstrom: Beginn auf 6 Abtastwerte genau, der Überschwinger steht in i_os."""
     fs = fs_mhz / 1000
     for i in range(6):
         on = 1 + i * 0.0031
@@ -58,6 +61,7 @@ def test_inrush_loads_first_event_exact(fs_mhz: int, wave) -> None:
 
 
 def test_soft_start_is_found() -> None:
+    """Sanftanlauf: schnelle Rampe über den DSC, langsame nur über den 1-s-Vergleich mit „Zeit grob“."""
     fast = detect([Load(ramp(5000, 2), 1, 6)], 7).events
     assert [e.kind for e in fast] == [1, 2] and fast[0].dur_ms == pytest.approx(2000, abs=60)
     # 500 mA/s: unter der Schwelle des DSC (50 ms × 0,5 A/s = 25 mA), nur der langsame Vergleich sieht das
@@ -76,6 +80,7 @@ def test_no_false_alarm() -> None:
 
 
 def test_small_step_on_large_load() -> None:
+    """Kleine Last neben 10 A: 200 mA liegen unter der relativen Schwelle, 600 mA werden erkannt."""
     base = Load(resistive(10_000), 0)
     assert detect([base, Load(resistive(200), 1)], 3).events == []       # unter 3 % des Pegels
     ev = detect([base, Load(resistive(600), 1, 2)], 3, f_mains=50.05).events
@@ -84,18 +89,21 @@ def test_small_step_on_large_load() -> None:
 
 
 def test_short_pulse_is_discarded_and_double_step_merged() -> None:
+    """30-ms-Puls ohne bleibende Änderung ergibt kein Event; zwei dichte Lasten enden im Summenpegel."""
     assert detect([Load(resistive(1000), 1, 1.03)], 3).events == []
     res = detect([Load(motor(1000, 3, 0.2), 1), Load(resistive(2000), 1.18)], 3)
     assert res.events[0].kind == 1 and res.events[-1].i_post_ma > 2500
 
 
 def test_dense_switching() -> None:
+    """Schalten alle 150 ms: jede Flanke bleibt ein eigenes Event."""
     loads = [Load(resistive(1000), 1 + 0.3 * i, 1.15 + 0.3 * i) for i in range(10)]
     ev = detect(loads, 5).events
     assert [e.kind for e in ev] == [1, 2] * 10
 
 
 def test_timeout_and_overrange() -> None:
+    """Unruhige Last endet nach 5 s mit Zeitüberschreitung, zu großer Strom setzt „Übersteuerung“."""
     wobble = lambda t, ph: 2000 * (1 + 0.3 * np.sin(2 * np.pi * 3 * t)) * np.sqrt(2) * np.sin(ph)  # noqa: E731
     ev = detect([Load(wobble, 1)], 7).events
     assert ev[0].dur_ms == ref.DUR_TIMEOUT and ev[0].flags & ref.F_TIMEOUT
@@ -104,11 +112,13 @@ def test_timeout_and_overrange() -> None:
 
 
 def test_rms_1s_true_rms() -> None:
+    """1-s-Wert ist der echte Effektivwert über die Sekunde, nicht das Mittel kurzer Effektivwerte."""
     res = detect([Load(resistive(1000), 0.0, 0.5)], 2.02, noise_lsb=0, offset_lsb=0)
     assert res.rms_1s_ma[0] == pytest.approx(1000 * math.sqrt(0.5), rel=0.01)  # Mittel der RMS wäre 500
 
 
 def test_gap_reports_change_inside() -> None:
+    """Schalten während einer Lücke wird mit deren Beginn und den Flags Lücke und „Zeit grob“ gemeldet."""
     raw = signal([Load(resistive(1000), 1.5)], 3)
     det = ref.Detector(ref.Raster(), LSB_MA)
     for i in range(0, len(raw) - 79, 80):
@@ -122,6 +132,7 @@ def test_gap_reports_change_inside() -> None:
 
 
 def test_crc_errors_bridge_and_flag() -> None:
+    """Falsche Rahmen lösen in Ruhe nichts aus; im Übergang setzen sie das CRC-Flag."""
     raw = signal([Load(resistive(1000), 1)], 2)
     det = ref.Detector(ref.Raster(), LSB_MA)
     for i in range(0, len(raw) - 79, 80):
@@ -134,11 +145,13 @@ def test_crc_errors_bridge_and_flag() -> None:
 
 
 def test_params_limits() -> None:
+    """W + G über 8 Halbschritten wird abgewiesen, der Rohdaten-Ring reicht dafür nicht."""
     with pytest.raises(ValueError):
         ref.Params(w=6, g=4).check()
 
 
 def test_cli_on_capture_files(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Kommandozeile mit Dateien wie aus capture.py: Tabelle, JSON und Exit 1 bei fehlender Datei."""
     x = signal([Load(resistive(1000), 1)], 2) * LSB_MA / 1000
     path = tmp_path / "last.csv"
     with path.open("w", newline="") as fh:

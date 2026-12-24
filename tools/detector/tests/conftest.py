@@ -1,3 +1,5 @@
+"""Macht detector_ref und synth aus dem Ordner darüber für die Tests importierbar."""
+
 import sys
 from pathlib import Path
 

@@ -1,5 +1,14 @@
 # Ein Messlauf: Knotenbefehle absetzen, Testdienst neu starten, warten, auswerten.
 # Aufruf: phase.ps1 -Name B_x -Seconds 280 -Xiao "cmd1","cmd2" -Nano "cmd" [-ServerArgs "--drop 0.3"] [-Settle 15]
+#
+# -Name        Name des Laufs, zugleich Ausgabeverzeichnis auf dem Pi (~/meshtest/<Name>)
+# -Seconds     Messdauer in s
+# -Xiao/-Nano  Shell-Kommandos für den XIAO (COM9) bzw. den nice!nano (COM10) vor dem Lauf
+# -ServerArgs  Argumente für mt_server.py
+# -Settle      Wartezeit in s zwischen Knotenbefehlen und Start des Testdienstes
+#
+# Voraussetzungen: Windows-PC mit beiden Knoten am USB, Python der NCS-Toolchain mit pyserial,
+# SSH-Zugang zum Pi ohne Passwortabfrage, dort pi_run.sh, mt_server.py und mt_analyze.py in ~/meshtest.
 param([string]$Name, [int]$Seconds = 280, [string[]]$Xiao = @(), [string[]]$Nano = @(),
       [string]$ServerArgs = "", [int]$Settle = 15)
 $py = 'C:\ncs\toolchains\5f5ef0cea0\opt\bin\python.exe'

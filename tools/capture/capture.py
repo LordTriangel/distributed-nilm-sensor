@@ -43,30 +43,45 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# Farbcodes und Cursorbefehle der Zephyr-Shell
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 MAINS_PERIOD_S = 0.02  # 50 Hz
 
 
 class CaptureError(Exception):
+    """Mitschnitt unbrauchbar oder Fehlermeldung der Firmware; der Text ist für den Benutzer gedacht."""
+
     pass
 
 
 @dataclass
 class Capture:
-    header: dict
-    channels: list[int]
+    """Ein Mitschnitt: Kopfzeile und Rohwerte der ausgewählten Kanäle."""
+
+    header: dict         # Schlüssel der Zeile CAP HDR
+    channels: list[int]  # Kanalnummern, aufsteigend
     raw: list[list[int]] = field(default_factory=list)  # raw[kanal_index][rahmen]
 
     @property
     def period_s(self) -> float:
+        """Gemessener Abstand der Rahmen in s."""
         return self.header["period_ns"] * 1e-9
 
     @property
     def amp_per_lsb(self) -> float:
+        """Primärstrom in A je LSB aus den Nennwerten: LSB-Spannung × Übersetzung / Bürde."""
         h = self.header
         return h["lsb_nv"] * 1e-9 * h["ratio"] / (h["burden_mohm"] / 1000.0)
 
     def amps(self, cal: dict[int, float] | None = None) -> list[list[float]]:
+        """Ströme in A berechnen.
+
+        Args:
+            cal: Korrekturfaktor je Kanalnummer, fehlende gelten als 1.
+
+        Returns:
+            ``[kanal_index][rahmen]``, Reihenfolge wie ``channels``.
+        """
         cal = cal or {}
         out = []
         for idx, ch in enumerate(self.channels):
@@ -76,6 +91,11 @@ class Capture:
 
 
 def _parse_header(line: str) -> dict:
+    """``CAP HDR`` zerlegen: ``schlüssel=wert``, Werte dezimal, hexadezimal (0x) oder Gleitkomma.
+
+    Raises:
+        CaptureError: Ein für die Umrechnung nötiger Schlüssel fehlt.
+    """
     hdr = {}
     for tok in line.split()[2:]:
         k, _, v = tok.partition("=")
@@ -93,18 +113,29 @@ def _parse_header(line: str) -> dict:
 
 
 def _s24(b: bytes) -> int:
+    """Drei Byte (höchstwertiges zuerst, Zweierkomplement) in eine Zahl mit Vorzeichen wandeln."""
     v = (b[0] << 16) | (b[1] << 8) | b[2]
     return v - (1 << 24) if v & 0x800000 else v
 
 
 def parse_lines(lines) -> Capture:
-    """Liest die Ausgabe von 'bu cap out' (Echo, Prompt und Farbcodes erlaubt)."""
+    """Liest die Ausgabe von 'bu cap out' (Echo, Prompt und Farbcodes erlaubt).
+
+    Args:
+        lines: Zeilen des Terminals. Enthalten sie mehrere Ausgaben, zählt die erste vollständige.
+
+    Returns:
+        Mitschnitt mit Rohwerten in LSB.
+
+    Raises:
+        CaptureError: Lücke, falsche Prüfsumme, fehlender Anfang oder Schluss, Länge passt nicht.
+    """
     header = None
     data = bytearray()
     end_seen = False
     for raw in lines:
         line = ANSI.sub("", raw).strip()
-        pos = line.find("CAP ")
+        pos = line.find("CAP ")  # der Prompt kann vor der Ausgabe in derselben Zeile stehen
         if pos < 0:
             continue
         line = line[pos:]
@@ -112,6 +143,7 @@ def parse_lines(lines) -> Capture:
             header = _parse_header(line)
             data = bytearray()
         elif line.startswith("CAP D") and header is not None:
+            # CAP D <Offset hex> <Daten hex> <Summe der Bytes mod 65536, hex>
             parts = line.split()
             if len(parts) != 5:
                 raise CaptureError(f"Zeile unvollständig: {line[:40]}…")
@@ -145,6 +177,7 @@ def parse_lines(lines) -> Capture:
 
 
 def _rms(x: list[float]) -> float:
+    """Effektivwert ohne Gleichanteil, in der Einheit von x; 0 bei leerer Liste."""
     if not x:
         return 0.0
     m = sum(x) / len(x)
@@ -153,7 +186,15 @@ def _rms(x: list[float]) -> float:
 
 def analyse(cap: Capture, cal: dict[int, float] | None = None) -> dict:
     """Kennwerte je Kanal: Effektivwert gesamt und im eingeschwungenen Teil,
-    größter Betrag nach Abzug des Mittelwerts, Verhältnis Spitze/Endwert."""
+    größter Betrag nach Abzug des Mittelwerts, Verhältnis Spitze/Endwert.
+
+    Args:
+        cap: Mitschnitt.
+        cal: Korrekturfaktor je Kanalnummer.
+
+    Returns:
+        {``CHn``: Kennwerte in A}; Kanäle ohne eine volle Netzperiode fehlen.
+    """
     per = max(1, round(MAINS_PERIOD_S / cap.period_s))
     res = {}
     for ch, x in zip(cap.channels, cap.amps(cal)):
@@ -161,6 +202,7 @@ def analyse(cap: Capture, cal: dict[int, float] | None = None) -> dict:
         x = x[:n_full]
         if not x:
             continue
+        # Nulllinie aus dem Vorlauf, mindestens einer Netzperiode
         mean_pre = sum(x[: max(per, cap.header.get("pre", 0))]) / max(per, cap.header.get("pre", 0))
         win = [_rms(x[i: i + per]) for i in range(0, n_full, per)]
         tail = x[-min(len(x), 25 * per):]  # letzte 0,5 s
@@ -178,8 +220,18 @@ def analyse(cap: Capture, cal: dict[int, float] | None = None) -> dict:
 
 
 def save(cap: Capture, out: Path, cal: dict[int, float] | None = None) -> dict:
+    """Mitschnitt als CSV, JSON und (mit matplotlib) PNG schreiben.
+
+    Args:
+        cap: Mitschnitt.
+        out: Zieldatei; ihre Endung wird durch .csv, .json und .png ersetzt.
+        cal: Korrekturfaktor je Kanalnummer.
+
+    Returns:
+        Inhalt der JSON-Datei: Kopfzeile, Korrekturfaktoren, Kennwerte je Kanal.
+    """
     amps = cap.amps(cal)
-    t0 = cap.header.get("trig", -1)
+    t0 = cap.header.get("trig", -1)  # Rahmen der Auslösung, -1 = nicht ausgelöst
     t0 = t0 if t0 >= 0 else 0
     with out.with_suffix(".csv").open("w", newline="") as fh:
         w = csv.writer(fh, delimiter=";")
@@ -210,6 +262,7 @@ def save(cap: Capture, out: Path, cal: dict[int, float] | None = None) -> dict:
 
 
 def print_summary(summary: dict) -> None:
+    """Kopfdaten und Kennwerte aus ``save()`` als Tabelle ausgeben."""
     h = summary["header"]
     print(f"{h['frames']} Rahmen, Periode {h['period_ns']} ns, Auslösung bei Rahmen {h.get('trig')}, "
           f"CRC-Fehler {h.get('crc')}, übersteuert {h.get('clip')}, verpasst {h.get('missed')}")
@@ -222,6 +275,7 @@ def print_summary(summary: dict) -> None:
 
 
 def parse_cal(text: str | None) -> dict[int, float]:
+    """``0=1.012,3=0.995`` in {Kanalnummer: Faktor} zerlegen; leer oder None ergibt {}."""
     if not text:
         return {}
     cal = {}
@@ -239,6 +293,11 @@ FW_ERRORS = ("keine Auslösung", " ms bei ", "kein DRDY", "Lesefehler", "Kanalma
 
 
 def _check_fw_error(line: str) -> None:
+    """Zeile auf bekannte Fehlermeldungen prüfen, damit niemand auf die Zeitüberschreitung wartet.
+
+    Raises:
+        CaptureError: Die Zeile enthält einen Text aus FW_ERRORS.
+    """
     clean = ANSI.sub("", line).strip()
     for pat in FW_ERRORS:
         if pat in clean:
@@ -246,6 +305,20 @@ def _check_fw_error(line: str) -> None:
 
 
 def _read_until(ser, marker: str, timeout_s: float, keep: list[str] | None = None) -> str:
+    """Zeilen lesen, bis eine den gesuchten Text enthält.
+
+    Args:
+        ser: Serielle Schnittstelle mit ``readline()``.
+        marker: Gesuchter Text.
+        timeout_s: Höchste Wartezeit in s.
+        keep: Sammelt alle gelesenen Zeilen, falls angegeben.
+
+    Returns:
+        Zeile mit dem Text, Farbcodes noch enthalten.
+
+    Raises:
+        CaptureError: Zeit abgelaufen oder Fehlermeldung der Firmware.
+    """
     end = time.monotonic() + timeout_s
     buf = ""
     while time.monotonic() < end:
@@ -269,6 +342,17 @@ def serial_commands(args) -> tuple[str, str]:
 
 
 def run_serial(args) -> Capture:
+    """Mitschnitt auslösen, abwarten und über die Konsole abholen.
+
+    Args:
+        args: Optionen des Unterbefehls ``run`` (port, baud, ms, mask, trig_ma, pre_ms, timeout, prefix).
+
+    Returns:
+        Geprüfter Mitschnitt.
+
+    Raises:
+        CaptureError: pyserial fehlt, die Firmware meldet einen Fehler, oder die Zeit läuft ab.
+    """
     try:
         import serial  # pyserial
     except ImportError as exc:
@@ -293,11 +377,20 @@ def run_serial(args) -> Capture:
         ser.write(f"{out_cmd}\r\n".encode())
         lines: list[str] = []
         # 11,5 kB/s bei 115200 Baud, Hex verdoppelt: großzügig rechnen
+        # (4 Rahmen je ms × 8 Kanäle × 3 Byte × 3 für Hex und Zeilenkopf, dazu 30 s Reserve)
         _read_until(ser, "CAP END", 30 + 3 * 8 * 3 * args.ms * 4 / 11500, keep=lines)
     return parse_lines(lines)
 
 
 def main(argv=None) -> int:
+    """Kommandozeile auswerten: Mitschnitt holen oder lesen, speichern, zusammenfassen.
+
+    Args:
+        argv: Argumente ohne Programmname, None = sys.argv.
+
+    Returns:
+        0, bei CaptureError 1.
+    """
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="Mitschnitt über die serielle Konsole holen")

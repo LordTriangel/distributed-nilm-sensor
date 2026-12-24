@@ -13,10 +13,11 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import analyse  # noqa: E402
 
-FS = 4000.0
+FS = 4000.0  # Hz
 
 
 def write_csv(path, t, chans):
+    """CSV wie von capture.py schreiben: Zeit in s, Kanäle in A."""
     with path.open("w") as fh:
         fh.write("t_s;" + ";".join(f"{c}_A" for c in chans) + "\n")
         for i in range(len(t)):
@@ -24,12 +25,23 @@ def write_csv(path, t, chans):
 
 
 def sine(n, irms, f=49.99, ph=0.0, h5=0.0, dc=0.0):
+    """Netzstrom in A mit Gleichanteil und 5. Harmonischer.
+
+    Args:
+        n: Zahl der Werte.
+        irms: Effektivwert der Grundschwingung in A.
+        f: Frequenz in Hz; der Standard liegt neben 50 Hz, damit die Frequenzschätzung geprüft wird.
+        ph: Phase der Grundschwingung in rad.
+        h5: 5. Harmonische als Anteil der Grundschwingung.
+        dc: Gleichanteil in A.
+    """
     k = np.arange(n) / FS
     w = 2 * np.pi * f * k
     return dc + irms * math.sqrt(2) * (np.sin(w + ph) + h5 * np.sin(5 * w))
 
 
 def test_stats_und_vergleich(tmp_path):
+    """Bekannte Frequenz, THD, Offset, Verhältnis und Phase kommen aus der CSV-Datei wieder heraus."""
     n = 8000
     t = np.arange(n) / FS
     ch0 = sine(n, 8.3, h5=0.03, dc=0.01)
@@ -49,6 +61,7 @@ def test_stats_und_vergleich(tmp_path):
 
 
 def test_einschalten(tmp_path):
+    """Einschalten ohne Überhöhung: Endwert, Spitze gleich Scheitelwert, sofort eingeschwungen."""
     n = 12000
     t = (np.arange(n) - 800) / FS
     x = np.where(t >= 0, sine(n, 2.0), 0.0) + 0.001 * np.random.default_rng(1).standard_normal(n)
@@ -59,6 +72,7 @@ def test_einschalten(tmp_path):
 
 
 def test_lin_mit_bezug(tmp_path, capsys):
+    """Linearität bei sinkender Last: der Bezugskanal gleicht die Laständerung aus."""
     pts = []
     for n_w, last in ((1, 1.00), (2, 0.99), (4, 0.98)):
         t = np.arange(8000) / FS
@@ -72,6 +86,7 @@ def test_lin_mit_bezug(tmp_path, capsys):
 
 
 def test_datei_cli(tmp_path, capsys):
+    """Unterbefehl ``datei`` gibt bei zwei Kanälen und Vorlauf Vergleich und Einschalten aus."""
     n = 4000
     t = (np.arange(n) - 400) / FS
     p = tmp_path / "ein.csv"
