@@ -21,6 +21,7 @@ static const struct device *const i2c = DEVICE_DT_GET(DT_NODELABEL(i2c22));
 static const struct device *const vdd = DEVICE_DT_GET(DT_NODELABEL(oled_vdd));
 
 static struct gfx_fb shown; /* was im Speicher des OLED steht */
+static int last_err;        /* Ergebnis des letzten Startversuchs */
 static bool powered, fresh; /* fresh: Speicher noch unbekannt, Anzeige noch dunkel */
 
 /**
@@ -81,10 +82,16 @@ int oled_on(uint8_t contrast)
 	fresh = true;
 	k_msleep(20);
 	err = cmds(init, sizeof(init));
+	last_err = err;
 	if (err) {
 		oled_off();
 	}
 	return err;
+}
+
+int oled_error(void)
+{
+	return last_err;
 }
 
 void oled_off(void)

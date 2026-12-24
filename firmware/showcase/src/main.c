@@ -213,7 +213,7 @@ INPUT_CALLBACK_DEFINE(NULL, on_input, NULL);
  */
 static void print_info(const struct app_sys *sys)
 {
-	static char s[320];
+	static char s[400];
 	struct acq_stats st;
 
 	acq_stats_get(&st);
@@ -221,12 +221,13 @@ static void print_info(const struct app_sys *sys)
 		 "\r\nShowcase %s, Analogteil %d, Demo %d, CH%u: %d uA eff, Spitze %d uA, "
 		 "Netz %d mHz, Ereignisse %u\r\n"
 		 "Bloecke %u, verpasst %u, CRC %u, Ueberlauf %u, Rechenzeit max %u us\r\n"
-		 "Akku %u mV %d mA, USB %d, Ernte %d, %d C\r\n",
+		 "Akku %u mV %d mA, USB %d, Ernte %d, %d C, OLED %s (%d)\r\n",
 		 APP_VERSION_STRING, sys->analog, sys->demo, meter.ch + 1u,
 		 (int)(meter.live.rms_ma * 1000.0f), (int)(meter.live.peak_ma * 1000.0f),
 		 meter.freq_ok ? (int)(meter.freq_hz * 1000.0f) : 0, meter.ev_n, st.blocks,
 		 st.frames_missed, st.crc_errors, st.overruns, block_us_max, sys->vbat_mv,
-		 sys->ibat_ma, sys->usb, sys->harvest, sys->temp_c);
+		 sys->ibat_ma, sys->usb, sys->harvest, sys->temp_c,
+		 oled_error() ? "antwortet nicht" : "ok", oled_error());
 	mirror_puts(s);
 }
 

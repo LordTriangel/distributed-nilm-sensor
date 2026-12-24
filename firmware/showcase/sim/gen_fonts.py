@@ -26,6 +26,14 @@ FONTS = [
     ("font_l", "spleen-12x24.bdf", BIG + "AVWkmHz%h"),
     ("font_xl", "spleen-16x32.bdf", BIG),
 ]
+# In 5x7 sieht m fast wie n aus, bei Ä und Ö berühren die Punkte den Buchstaben. m und w nutzen
+# alle fünf Spalten, gfx.c lässt dahinter eine Spalte mehr frei.
+OWN = {
+    "m": "..... ..... ##.#. #.#.# #.#.# #.#.# .....",
+    "w": "..... ..... #...# #.#.# #.#.# .#.#. .....",
+    "Ä": "#..#. ..... .##.. #..#. ####. #..#. .....",
+    "Ö": "#..#. ..... .##.. #..#. #..#. .##.. .....",
+}
 
 
 def load(path: Path) -> tuple[int, int, dict[int, list[int]]]:
@@ -59,7 +67,7 @@ def main() -> None:
         "/*",
         " * Schriften der Anzeige. ERZEUGT von sim/gen_fonts.py, nicht von Hand ändern.",
         " *",
-        " * font_s: X11 misc-fixed 5x7, gemeinfrei (Markus Kuhn).",
+        " * font_s: X11 misc-fixed 5x7, gemeinfrei (Markus Kuhn); m, w, Ä, Ö geändert.",
         " * font_m/l/xl: Spleen, Copyright (c) 2018-2026 Frederic Cambus, BSD-2-Clause,",
         " * Lizenztext in LICENSE-spleen.",
         " *",
@@ -70,6 +78,9 @@ def main() -> None:
     ]
     for name, file, chars in FONTS:
         w, h, glyphs = load(src / file)
+        if name == "font_s":
+            for c, rows in OWN.items():
+                glyphs[ord(c)] = [int(r.replace("#", "1").replace(".", "0"), 2) for r in rows.split()]
         cps = sorted({ord(c) for c in chars})
         nb = (h + 7) // 8
         out.append(f"\nstatic const uint16_t {name}_cp[] = {{")

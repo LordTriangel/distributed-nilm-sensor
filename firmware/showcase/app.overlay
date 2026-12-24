@@ -1,0 +1,9 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * Der TWIM-Treiber setzt Steuerbyte und Daten vor dem Senden zusammen. Die
+ * Vorgabe von 16 Byte reicht nicht einmal für die Startbefehle des OLED.
+ */
+&i2c22 {
+	zephyr,concat-buf-size = <129>; /* Steuerbyte und eine Zeile mit 128 Byte */
+};

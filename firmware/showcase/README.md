@@ -32,6 +32,8 @@ Eigenständige Vorführ-Firmware: ein SCT-013 am Eingang CH1, das OLED und die z
 
 Jeder Schaltvorgang blendet auf jeder Seite kurz eine Meldung ein, OK öffnet das Ereignis dazu. Die LED blitzt grün beim Einschalten, blau beim Ausschalten, rot bei Übersteuerung. Ohne Taste und Ereignis geht die Anzeige nach 5 min aus.
 
+Bleibt die Anzeige dunkel, zeigt `i` im Terminal, ob das OLED auf dem I2C-Bus antwortet. J3 führt GND, VCC, SCL, SDA (Pin 1 bis 4); Module mit vertauschtem GND und VCC passen nicht.
+
 Startet der Analogteil nicht (ohne Ernte braucht der LTC3331 die Anlaufhilfe, siehe [`docs/bringup/`](../../docs/bringup/einheit-01-protokoll.md)), bietet die Anzeige die Vorführung an und versucht es alle 5 s erneut.
 
 ## Bauen und Flashen
@@ -49,7 +51,7 @@ Einstellungen (`Kconfig`): Kanal, Kalibrierung, Netzspannung, Strompreis, Abscha
 
 ## Ohne Display und ohne Einheit
 
-- **Terminal** (COM-Port des XIAO, 115200 Baud): `m` spiegelt das Bild in Blindenschrift-Zeichen, `n`/`b`/`o`/`l`/`x` sind NEXT, zurück, OK, OK lang, beide; `i` gibt den Zustand aus (Rahmenfehler, Rechenzeit, Akku).
+- **Terminal** (COM-Port des XIAO, 115200 Baud): `m` spiegelt das Bild in Blindenschrift-Zeichen, `n`/`b`/`o`/`l`/`x` sind NEXT, zurück, OK, OK lang, beide; `i` gibt den Zustand aus (Rahmenfehler, Rechenzeit, Akku, OLED).
 - **Bildschirmfotos** der laufenden Einheit: `python sim/shot.py COM11 <ordner> "s n..s"` (`s` = Foto, `.` = kurz warten).
 - **Simulator im Browser** mit demselben C-Code: `python sim/web/build.py messzange.html` (braucht clang und wasm-ld), Datei öffnen.
 - **Alle Bilder am PC zeichnen**: `python sim/render.py <ordner>` (braucht gcc oder clang).

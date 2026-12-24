@@ -41,4 +41,11 @@ void oled_contrast(uint8_t contrast);
  */
 int oled_draw(const struct gfx_fb *fb);
 
+/**
+ * @brief Ergebnis des letzten Einschaltens, für die Zustandsausgabe.
+ *
+ * @return 0 = OLED hat geantwortet, -EIO = keine Antwort an 0x3C
+ */
+int oled_error(void);
+
 #endif /* SHOW_OLED_H */

@@ -151,6 +151,18 @@ static int trim(const struct gfx_font *f, uint16_t cp)
 	return f->w >= 12u && (cp == ',' || cp == '.') ? f->w / 4 : 0;
 }
 
+/**
+ * @brief Zusätzliche freie Spalte hinter Zeichen, die in der kleinen Schrift alle Spalten füllen.
+ *
+ * @param[in] f Schrift
+ * @param[in] cp Codepunkt
+ * @return 0 oder 1
+ */
+static int gap(const struct gfx_font *f, uint16_t cp)
+{
+	return f == &font_s && (cp == 'm' || cp == 'w') ? 1 : 0;
+}
+
 int gfx_text(struct gfx_fb *fb, const struct gfx_font *f, int x, int y, const char *s,
 	     enum gfx_col c)
 {
@@ -168,7 +180,7 @@ int gfx_text(struct gfx_fb *fb, const struct gfx_font *f, int x, int y, const ch
 				}
 			}
 		}
-		x += f->w - 2 * t;
+		x += f->w - 2 * t + gap(f, cp);
 	}
 	return x;
 }
@@ -179,7 +191,7 @@ int gfx_text_w(const struct gfx_font *f, const char *s)
 	uint16_t cp;
 
 	while ((cp = next_cp(&s)) != 0u) {
-		w += f->w - 2 * trim(f, cp);
+		w += f->w - 2 * trim(f, cp) + gap(f, cp);
 	}
 	return w;
 }
