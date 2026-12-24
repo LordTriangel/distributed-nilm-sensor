@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: MIT
+
+mainmenu "NILM-Sensoreinheit Showcase (Messzange)"
+
+menu "ADC (gemeinsam mit firmware/sensor)"
+rsource "../sensor/src/adc/Kconfig"
+endmenu
+
+menu "Showcase"
+
+config SHOW_CHANNEL
+	int "Kanal der Messzange beim ersten Start (0 bis 7)"
+	range 0 7
+	default 0
+	help
+	  Auf dem Gerät über die Seite KANÄLE umstellbar, die Wahl bleibt
+	  gespeichert.
+
+config SHOW_CAL_PPM
+	int "Kalibrierung in ppm gegenüber dem Nennwert"
+	range -200000 200000
+	default 0
+	help
+	  Korrektur aller Ströme, z. B. -12000 für 1,2 % weniger. Einheit 01 ist
+	  noch nicht gegen eine Zange kalibriert, die Anzeige ist bis dahin
+	  eine Schätzung aus Nennwerten.
+
+config SHOW_MAINS_V
+	int "Angenommene Netzspannung in V"
+	default 230
+	help
+	  Die Einheit misst keine Spannung. Leistung, Energie und Kosten sind
+	  deshalb nur Scheinwerte mit dieser Annahme.
+
+config SHOW_TARIFF_CT
+	int "Strompreis in ct/kWh"
+	range 1 255
+	default 35
+	help
+	  Annahme für die Kostenanzeige, an den eigenen Tarif anpassen.
+
+config SHOW_SLEEP_S
+	int "Anzeige aus nach s ohne Taste und ohne Ereignis"
+	default 300
+	help
+	  Schont das OLED. Jede Taste und jedes Ereignis schaltet sie wieder ein.
+
+config SHOW_OLED_COL
+	int "Erste sichtbare Spalte des OLED"
+	range 0 4
+	default 0
+	help
+	  0 für SSD1306. Ist das Bild um zwei Punkte verschoben und am Rand
+	  verrauscht, steckt ein SH1106 im Modul: dann 2.
+
+config SHOW_OLED_FLIP
+	bool "Bild um 180 Grad drehen"
+
+endmenu
+
+source "Kconfig.zephyr"

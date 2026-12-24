@@ -6,14 +6,15 @@
 | [`bringup/`](bringup/README.md) | Prüfprogramm mit Shell `bu …` | frisch bestückte Platine in Betrieb nehmen |
 | [`acqtest/`](acqtest/README.md) | Test der stromsparenden Erfassung per Hardware-Kette (T-ACQ-0) | einmalig, bevor diese Kette ins Hauptprogramm kommt |
 | [`meshtest/`](meshtest/README.md) | Testknoten für Funk und Zeitabgleich, Gegenstelle in [`tools/meshtest/`](../tools/README.md#mesh-test) | Funkmessungen |
+| [`showcase/`](showcase/README.md) | Sensoreinheit als Messzange mit OLED und Tasten, ohne Funk | Vorführung, schnelles Nachsehen; [im Browser](showcase/README.md#ohne-display-und-ohne-einheit) ohne Hardware |
 | [`rcp/`](rcp/README.md) | Firmware für das Funkmodul am Pi | Pi einrichten |
-| `lib/` | gemeinsamer Code ohne Zephyr-Abhängigkeit: `ads131m08/` (ADC-Rahmen, Befehle, CRC, Registerfelder), `capout/` (Mitschnittformat) | eingebunden von `sensor/`, `bringup/`, `acqtest/` |
+| `lib/` | gemeinsamer Code ohne Zephyr-Abhängigkeit: `ads131m08/` (ADC-Rahmen, Befehle, CRC, Registerfelder), `capout/` (Mitschnittformat) | eingebunden von `sensor/`, `bringup/`, `acqtest/`, `showcase/` |
 
 Alles baut mit nRF Connect SDK (NCS) **v3.4.2**. Die Version steht nur in `west.yml`.
 
 | Zielhardware | Ordner |
 |---|---|
-| XIAO nRF54LM20A auf PCB Rev. 1.5 | `sensor/`, `bringup/`, `acqtest/`, `meshtest/` |
+| XIAO nRF54LM20A auf PCB Rev. 1.5 | `sensor/`, `bringup/`, `acqtest/`, `meshtest/`, `showcase/` |
 | nRF52840 (Dongle oder nice!nano) | `rcp/`, nice!nano auch `meshtest/` |
 
 ## Bauen und Flashen
