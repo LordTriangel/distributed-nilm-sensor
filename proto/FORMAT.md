@@ -311,16 +311,16 @@ Pfade der Einheit relativ zu `firmware/sensor/`, des Pi relativ zu `pi/`. „Vek
 | Nicht speicherbare Zeiten und `lsb_na`: 4.00 (1.3) | erzeugt keine | `ingest.py`, `timed.py` | `tests/test_ingest.py`, `tests/test_timed.py` |
 | Pause nach 10 unbeantworteten Austauschen (1.3) | `net_plan.c` | – | `tests/logic` `test_timeout_repeats_forever`, `test_attach_ends_pause` |
 | Nummern ab 1, Lücke vor der ersten zählt (1.4) | `src/store/ring.c`, `store.c` | `ingest.py` `_note_seq()` | `tests/store` `test_events_bundle_and_ack`, `test_status_seq_survives_restart`; `test_ingest.py` `test_gap_counted_and_last_seq_still_acked`, `test_gap_detected_across_boot_ids` |
-| `cfg_ver` = 0: nichts hinterlegt; Bedingungen der Flags (2) | `net.c` `check_cfg_ver()`, `post()` | `ingest.py` `_ack()` | `test_ingest.py` `test_ack_flags_and_cfg_ver` |
+| `cfg_ver` = 0: nichts hinterlegt; Bedingungen der Flags (2) | `net.c` `check_cfg_ver()`, `post()` | `ingest.py` `_ack()` | `tests/net` `test_config_is_applied_and_followed_by_hello`; `test_ingest.py` `test_ack_flags_and_cfg_ver` |
 | Sperrzeit nach unbeantworteter Serie (2) | `net_plan.c` | – | `tests/logic` `test_requested_sync_respects_lockout`, `test_unanswered_sync_does_not_block_data` |
 | Events: bis 15 je Paket zulässig, die Einheit sendet bis 14 (3) | `net_plan.c` `net_plan_ev_max()` | `proto.py` | Vektor `events_max`; `tests/logic` `test_sizes_and_backoff` |
 | RMS: Werte zeitlich geordnet, Kanäle aufsteigend (4) | `src/store/rms_pack.c` | `proto.py` `Rms.rows()` | Vektoren `rms_*`; `tests/logic` `test_thirty_seconds_make_one_packet`; `test_proto.py` `test_rms_rows_time_axis` |
-| RMS-Reihe in mehreren Paketen mit gleicher `seq` (4) | `net_plan.c` `net_plan_rms_part()`, `net.c` `send_rms()` | kein Sonderfall, `ingest.py` `rms()` | `tests/logic` `test_rms_parts`; `tests/test_ingest.py`, `tests/test_e2e.py` |
-| Rohdaten: lückenlos ab 0, `next_offset`, abweichende Metadaten → 4.00 (5) | `net.c` `send_raw()` | `ingest.py` `raw()` | `test_ingest.py` `test_raw_window_in_chunks_with_resume`, `test_raw_chunk_with_other_metadata_is_refused` |
+| RMS-Reihe in mehreren Paketen mit gleicher `seq` (4) | `net_plan.c` `net_plan_rms_part()`, `net.c` `send_rms()` | kein Sonderfall, `ingest.py` `rms()` | `tests/logic` `test_rms_parts`; `tests/net` `test_rms_in_parts_acked_after_last`; `tests/test_ingest.py`, `tests/test_e2e.py` |
+| Rohdaten: lückenlos ab 0, `next_offset`, abweichende Metadaten → 4.00 (5) | `net.c` `send_raw()` | `ingest.py` `raw()` | `tests/net` `test_raw_resumes_where_pi_says`; `test_ingest.py` `test_raw_window_in_chunks_with_resume`, `test_raw_chunk_with_other_metadata_is_refused` |
 | Status: Felder, Kanalblöcke bei `kind` = 1 (6) | `src/net/status.c`, `nilm_proto.c` | `ingest.py` `status()` | Vektoren `status_*`; `test_ingest.py` `test_hello_fills_boot_and_calibration` |
-| `kind` = 2 und Wiederholung mit gleicher Nummer (6) | `net.c` `send_status()` | `ingest.py` `status()` | Einheit: kein Modultest, siehe unten |
+| `kind` = 2 und Wiederholung mit gleicher Nummer (6) | `net.c` `send_status()` | `ingest.py` `status()` | `tests/net` `test_status_repeats_unchanged_then_reports_change`, `test_radio_off_gives_up_and_old_status_precedes_hello`; echter Funk siehe unten |
 | `reset_reason`, auch Task-Watchdog (6) | `src/diag/reset_reason.c`, `diag.c` | speichert den Wert | `tests/logic` `test_codes_match_format`, `test_task_watchdog_mark` |
-| `GET c?u=&v=`, 2.03, 4.04 (7) | `net.c` `fetch_config()` | `ingest.py` `config()` | `test_ingest.py` `test_config_responses` |
+| `GET c?u=&v=`, 2.03, 4.04 (7) | `net.c` `fetch_config()` | `ingest.py` `config()` | `tests/net` `test_unusable_config_is_fetched_once`; `test_ingest.py` `test_config_responses` |
 | CBOR-Teilmenge, unbekannte Schlüssel überspringen (7.1) | `src/net/nilm_proto_cfg.c` | `proto.py` | Vektoren `config_*` |
 | Teil-Konfiguration, ganz oder gar nicht übernehmen (7) | `src/cfg/cfg.c`, `cfg_core.c` | `proto.py` | `tests/cfg` `test_partial_remote_config_survives_restart`, `test_invalid_config_changes_nothing`; `test_proto.py` `test_config_partial_leaves_unset_fields_none` |
 | `max_payload` 146 bis 512 (7.2) | `cfg_core.c`, `nilm_proto_cfg.c` | `proto.py` | `tests/cfg` `test_check_ranges`, `tests/proto` `test_encode_limits` |
@@ -330,6 +330,6 @@ Pfade der Einheit relativ zu `firmware/sensor/`, des Pi relativ zu `pi/`. „Vek
 
 Offen, nur mit Hardware zu prüfen:
 
-- Ablauf in `net.c` mit echtem Funk: Wiederholung des Status über einen Abriss, `kind` = 2 beim Zustandswechsel, letzter Status vor dem Abschalten, geteilte RMS-Reihe bei `max_payload` = 200, Zeitabgleich nach Parent-Wechsel.
+- Ablauf in `net.c` mit echtem Funk (gegen ein nachgebildetes OpenThread prüft ihn `tests/net`): Wiederholung des Status über einen Abriss, `kind` = 2 beim Zustandswechsel, letzter Status vor dem Abschalten, geteilte RMS-Reihe bei `max_payload` = 200, Zeitabgleich nach Parent-Wechsel.
 - Welche Reset-Bits der nRF54LM20A liefert und ob die Watchdog-Marke im RAM den Software-Reset übersteht (6).
 - `adjtimex` mit chrony auf dem Pi (8).
