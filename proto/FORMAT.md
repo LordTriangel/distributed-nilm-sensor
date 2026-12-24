@@ -1,6 +1,28 @@
 # Paketformate Sensoreinheit ↔ Pi
 
-Stand 24.12.2026, Protokollversion **1** (Messdaten, CoAP) und **2** (Zeitabgleich, UDP). Grundlage ist der Softwareplan v1.4, Abschnitte 7.2, 7.3 und 8.3, im privaten Arbeits-Repo (`software/SOFTWARE-UMSETZUNGSPLAN.md`). Wo der Plan etwas offen ließ, steht hier eine **Festlegung**. Abschnitt 10 nennt zu jeder, wo sie umgesetzt und womit sie geprüft ist.
+Stand 24.12.2026, Protokollversion **1** (Messdaten, CoAP) und **2** (Zeitabgleich, UDP).
+
+**Kurz:** Die Einheit schickt Messdaten in vier Paketarten an den Pi, immer eines nach dem anderen. Der Pi speichert und quittiert; mit der Quittung meldet er auch eine neue Konfiguration oder bittet um Status und Zeitabgleich. Was nicht quittiert ist, bleibt im Flash der Einheit und wird wiederholt. Die Einheit stempelt alles mit ihrer eigenen Uhr, der Zeitabgleich liefert dem Pi die Daten zum Umrechnen in UTC.
+
+| Ich suche … | Abschnitt |
+|---|---|
+| Regeln für alle Pakete: Transport, Kopf, Fehlercodes, Nummern, Einheiten | [1](#1-gemeinsame-regeln) |
+| Quittung des Pi | [2](#2-antwort-auf-post-204-changed) |
+| Events `e` · RMS-Reihe `r` · Rohdaten `w` · Status `s` | [3](#3-post-e--events) · [4](#4-post-r--rms-reihe) · [5](#5-post-w--rohdatenfenster-in-stücken) · [6](#6-post-s--status) |
+| Konfiguration `c` | [7](#7-get-c--konfiguration) |
+| Zeitabgleich | [8](#8-zeitabgleich-udp-5690-version-2) |
+| Testvektoren | [9](#9-testvektoren) |
+| Wo eine Regel umgesetzt und geprüft ist | [10](#10-festlegungen-und-ihre-umsetzung) |
+
+| Begriff | Bedeutung |
+|---|---|
+| Event | erkannter Schaltvorgang auf einem Kanal |
+| Epoche | Zeit zwischen zwei Neustarts der Einheit, erkennbar an der `boot_id` |
+| Hello | erste Statusmeldung nach dem Start, mit den Kanaleinstellungen |
+| Serie | mehrere Zeitabgleiche kurz hintereinander |
+| Festlegung | eigene Entscheidung, wo der Softwareplan etwas offen ließ |
+
+Grundlage ist der Softwareplan v1.4, Abschnitte 7.2, 7.3 und 8.3, im privaten Arbeits-Repo (`software/SOFTWARE-UMSETZUNGSPLAN.md`); „Plan“ meint im Folgenden dieses Dokument.
 
 Umsetzungen, die gegen dieselben Testvektoren (Abschnitt 9) geprüft werden:
 
@@ -48,17 +70,35 @@ Beide Dekoder prüfen in dieser Reihenfolge und melden den ersten Verstoß. Die 
 | 7 | Länge ≠ aus den Feldern berechnete Gesamtlänge: kürzer → `short` (abgeschnitten), länger → `length` (Bytes zu viel) | `short` / `length` |
 | 8 | Feldwert in einem Datensatz unzulässig | `range` |
 
-Beim Kodieren gelten dieselben Regeln (C: Rückgabe `NILM_PROTO_E_RANGE`, zusätzlich `NILM_PROTO_E_NOSPC` bei zu kleinem Puffer). **Festlegung:** Längen sind in Version 1 streng; ein angehängtes Feld bedeutet eine neue Version. Reservierte Felder (`rsv`) werden als 0 gesendet und beim Lesen ignoriert. Unbekannte Bits in Flag-Feldern werden nicht abgewiesen.
+Beim Kodieren gelten dieselben Regeln (C: Rückgabe `NILM_PROTO_E_RANGE`, zusätzlich `NILM_PROTO_E_NOSPC` bei zu kleinem Puffer).
 
-Antwort des Pi: 4.00 bei jedem dieser Fehler (Text des Fehlers als Nutzlast), 5.03, wenn die Datenbank nicht schreiben kann. Die Einheit verwirft eine Nachricht nach drei 4.00 und zählt das; nach 5.03 wiederholt sie später.
+**Festlegung, Erweiterungen:**
+- Längen sind in Version 1 streng; ein angehängtes Feld bedeutet eine neue Version.
+- Reservierte Felder (`rsv`) werden als 0 gesendet und beim Lesen ignoriert.
+- Unbekannte Bits in Flag-Feldern werden nicht abgewiesen.
 
-**Festlegung, nicht speicherbare Werte:** Der Codec lässt jeden u64 und jeden float32 zu, die Datenbank nicht: SQLite kennt nur 64-bit-Ganzzahlen mit Vorzeichen, scheitert also ab 2^63, und macht aus NaN ein NULL. Der Pi beantwortet deshalb Einheitenzeiten über 2^52 µs (142 Jahre Laufzeit; bis dahin bleiben auch die Umrechnungen in UTC exakt) und ein `lsb_na`, das NaN oder unendlich ist, mit 4.00. Mit 5.03 würde die Einheit ein solches Paket endlos wiederholen. Zeitabgleich-Pakete mit solchen Zeiten verwirft er ohne Antwort.
+**Was die Einheit nach einer Antwort tut:**
 
-**Festlegung, ausbleibende Antwort:** Die Einheit wiederholt sofort und verwirft nie. Ab dem 10. unbeantworteten CoAP-Austausch in Folge legt sie vor jedem weiteren Versuch 30 s Pause ein, bis wieder eine Antwort kommt oder sie sich neu am Netz anmeldet [Schätzung, spart Akku, wenn der Pi länger aus ist].
+| Antwort des Pi | Anlass | Einheit |
+|---|---|---|
+| 2.04 | gespeichert | macht mit dem Nächsten weiter |
+| 4.00 (Text des Fehlers als Nutzlast) | einer der Fehler oben | verwirft die Nachricht nach drei 4.00 und zählt das |
+| 5.03 | Datenbank kann nicht schreiben | wiederholt später |
+| keine | Pi aus oder Funk gestört | wiederholt sofort und verwirft nie (**Festlegung**, siehe unten) |
+
+**Festlegung, ausbleibende Antwort:** Ab dem 10. unbeantworteten CoAP-Austausch in Folge legt die Einheit vor jedem weiteren Versuch 30 s Pause ein, bis wieder eine Antwort kommt oder sie sich neu am Netz anmeldet [Schätzung, spart Akku, wenn der Pi länger aus ist].
+
+**Festlegung, nicht speicherbare Werte:** Der Codec lässt jeden u64 und jeden float32 zu, SQLite nicht: Es kennt nur 64-bit-Ganzzahlen mit Vorzeichen, scheitert also ab 2^63, und macht aus NaN ein NULL.
+- Mit 4.00 beantwortet der Pi deshalb Einheitenzeiten über 2^52 µs (142 Jahre Laufzeit; bis dahin bleiben auch die Umrechnungen in UTC exakt) und ein `lsb_na`, das NaN oder unendlich ist. Mit 5.03 würde die Einheit ein solches Paket endlos wiederholen.
+- Zeitabgleich-Pakete mit solchen Zeiten verwirft er ohne Antwort.
 
 ### 1.4 Nummern, Bündel, Epochen
 
-- Jede Datenart hat ihre eigene fortlaufende Nummer (u32): `seq` der Events (je Event), `seq` der RMS-Reihen (je Eintrag im Ring `rms_log`; ein Eintrag kann mehrere Pakete füllen, Abschnitt 4), `raw_id` der Rohdatenfenster (je Fenster), `seq` der Statusmeldungen. Die Nummern zählen über Neustarts weiter (sie stehen im Flash).
+- Jede Datenart hat ihre eigene fortlaufende Nummer (u32). Die Nummern zählen über Neustarts weiter (sie stehen im Flash):
+  - Events: `seq` je Event
+  - RMS-Reihen: `seq` je Eintrag im Ring `rms_log`; ein Eintrag kann mehrere Pakete füllen (Abschnitt 4)
+  - Rohdaten: `raw_id` je Fenster
+  - Status: `seq` je Meldung
 - **Festlegung:** Eine neue Einheit (leerer Flash) beginnt jede Nummer bei **1**; 0 kommt nicht vor (`raw_id` = 0 heißt im Event „kein Fenster“). Der Pi zählt deshalb auch eine Lücke vor der ersten empfangenen Nummer. Ein Überlauf von u32 ist nicht vorgesehen (bei 2000 Events am Tag nach 5800 Jahren).
 - Ein Paket enthält nur Einträge **einer** `boot_id`; das Bündel endet an jedem Wechsel. Ein Events-Paket enthält nur fortlaufende Nummern (`first_seq` … `first_seq + count − 1`); nach einem Ringüberlauf beginnt das nächste Paket an der ersten noch vorhandenen Nummer.
 - Die Einheit sendet strikt nacheinander (ein offener Austausch). Die Antwort quittiert die **letzte Nummer des Pakets** (Abschnitt 2). Lücken erkennt und zählt der Pi.
@@ -85,7 +125,16 @@ Antwort des Pi: 4.00 bei jedem dieser Fehler (Text des Fehlers als Nutzlast), 5.
 
 Länge 8 oder 10 Byte, sonst `length` (< 8: `short`). Die Antwort hat keinen Kopf; sie gehört über das CoAP-Token zur Anfrage.
 
-**Festlegung für die Flags** (der Plan nennt nur ihre Bedeutung): Bit 0 setzt der Pi, wenn von der Einheit seit 25 min kein Status kam, Bit 1, wenn seit 15 min kein Zeitabgleich ankam. Sind längere Intervalle hinterlegt, gelten 2,5 Statusintervalle und 1,5 Abstände der Serien, sonst wäre die Meldung bei jeder Quittung überfällig. Beide gelten je Einheit, nicht je Epoche, damit das Nachsenden alter Epochen keine Schleife auslöst. Bleibt eine Serie des Zeitabgleichs ohne Antwort, folgt die nächste frühestens nach 10 s, auch wenn Bit 1 gesetzt ist; sonst löste bei fehlendem Zeitdienst jede Quittung eine Serie aus.
+**Festlegung für die Flags** (der Plan nennt nur ihre Bedeutung):
+
+| Flag | Der Pi setzt es, wenn seit … nichts kam | bei längeren hinterlegten Intervallen |
+|---|---|---|
+| Bit 0, Status | 25 min | 2,5 Statusintervalle |
+| Bit 1, Zeitabgleich | 15 min | 1,5 Abstände der Serien |
+
+- Ohne die rechte Spalte wäre die Meldung bei langen Intervallen mit jeder Quittung überfällig.
+- Beide Fristen gelten je Einheit, nicht je Epoche, damit das Nachsenden alter Epochen keine Schleife auslöst.
+- Bleibt eine Serie des Zeitabgleichs ohne Antwort, folgt die nächste frühestens nach 10 s, auch wenn Bit 1 gesetzt ist. Sonst löste bei fehlendem Zeitdienst jede Quittung eine Serie aus.
 
 ## 3. POST `e` – Events
 
@@ -136,7 +185,10 @@ Größe: 16 + 32 · `count`. In 512 Byte passen **15** Events (496 Byte); der Pl
 
 Größe 24 + 2 · `n` · popcount. Standard 30 × 8 Kanäle = 504 Byte. Antwort: `ack_seq` = `seq`.
 
-**Festlegung, mehrere Pakete mit gleicher `seq`:** Ist `op.max_payload` kleiner als die Reihe, teilt die Einheit sie zeitlich aufsteigend in mehrere Pakete mit **derselben** `seq`. Jeder Teil ist für sich ein gültiges Paket mit eigenem `n` und eigenem `t_last_us`; die Zeitpunkte sind dieselben wie in der ganzen Reihe. Bei 146 Byte und 8 Kanälen sind das höchstens 7 Zeitpunkte je Paket, also 5 Pakete je Reihe. Als quittiert gilt der Eintrag im Flash erst nach dem letzten Teil. Einen unbeantworteten Teil wiederholt die Einheit, nach einem Neustart beginnt sie die Reihe von vorn, und nach drei 4.00 verwirft sie die ganze Reihe. Der Pi braucht dafür keinen Sonderfall: eindeutig ist eine Zeile durch Epoche und Zeitpunkt, und eine schon bekannte `seq` ist keine Lücke. Ob von einer Reihe Teile fehlen, zeigt ihm nur die Zeitachse.
+**Festlegung, mehrere Pakete mit gleicher `seq`:** Ist `op.max_payload` kleiner als die Reihe, teilt die Einheit sie zeitlich aufsteigend in mehrere Pakete mit **derselben** `seq`.
+- Jeder Teil ist für sich ein gültiges Paket mit eigenem `n` und eigenem `t_last_us`; die Zeitpunkte sind dieselben wie in der ganzen Reihe. Bei 146 Byte und 8 Kanälen sind das höchstens 7 Zeitpunkte je Paket, also 5 Pakete je Reihe.
+- **Einheit:** Als quittiert gilt der Eintrag im Flash erst nach dem letzten Teil. Einen unbeantworteten Teil wiederholt sie, nach einem Neustart beginnt sie die Reihe von vorn, nach drei 4.00 verwirft sie die ganze Reihe.
+- **Pi:** braucht keinen Sonderfall. Eindeutig ist eine Zeile durch Epoche und Zeitpunkt, und eine schon bekannte `seq` ist keine Lücke. Ob von einer Reihe Teile fehlen, zeigt ihm nur die Zeitachse.
 
 ## 5. POST `w` – Rohdatenfenster in Stücken
 
@@ -155,7 +207,11 @@ Größe 24 + 2 · `n` · popcount. Standard 30 × 8 Kanäle = 504 Byte. Antwort:
 
 Prüfungen (Schritt 6): `raw_id` ≠ 0, `ch` ≤ 7, `fmt` = 0, `count` ≥ 1, `offset + count` ≤ `n_samples`. Größe 32 + 3 · `count`, höchstens **160** Abtastwerte je Stück (genau 512 Byte). Ein Fenster mit 960 Werten (40 + 200 ms bei 4 kSPS) braucht 6 Stücke.
 
-**Festlegung zur Quittung:** Der Pi speichert nur lückenlos ab Index 0. Ein Stück mit `offset` > bisher empfangen wird nicht gespeichert. Die Antwort trägt immer `next_offset` = Zahl der lückenlos empfangenen Werte. `ack_seq` = `raw_id`, wenn das Fenster vollständig ist, sonst `raw_id − 1`. Die Einheit setzt nach jeder Antwort bei `next_offset` fort; nach einem Neustart (von Einheit oder Pi) beginnt sie mit `offset` 0 und springt mit der ersten Antwort an die richtige Stelle. Stücke, deren `ch`, `n_samples`, `t_first_us` oder `lsb_na` nicht zum schon angelegten Fenster passen, beantwortet der Pi mit 4.00.
+**Festlegung zur Quittung:**
+- Der Pi speichert nur lückenlos ab Index 0. Ein Stück mit `offset` > bisher empfangen wird nicht gespeichert.
+- Die Antwort trägt immer `next_offset` = Zahl der lückenlos empfangenen Werte. `ack_seq` = `raw_id`, wenn das Fenster vollständig ist, sonst `raw_id − 1`.
+- Die Einheit setzt nach jeder Antwort bei `next_offset` fort. Nach einem Neustart (von Einheit oder Pi) beginnt sie mit `offset` 0 und springt mit der ersten Antwort an die richtige Stelle.
+- Stücke, deren `ch`, `n_samples`, `t_first_us` oder `lsb_na` nicht zum schon angelegten Fenster passen, beantwortet der Pi mit 4.00.
 
 Die Abtastrate steht nicht im Stück; der Pi nimmt `fdata_mhz` aus dem Status derselben Epoche (Abschnitt 6).
 
@@ -216,7 +272,16 @@ Die Zähler sind fortlaufend seit Start (u16, laufen über); der Pi bildet Diffe
 
 ## 7. GET `c` – Konfiguration
 
-**Festlegung:** Anfrage `GET c?u=<unit_id>&v=<cfg_ver>` (der Plan nennt nur `v`; ohne `u` müsste der Pi die Einheit aus der Quelladresse erraten). Antworten: 2.05 mit CBOR-Nutzlast, wenn ein anderer Stand hinterlegt ist; 2.03, wenn `v` schon dem Sollstand entspricht; 4.04, wenn für die Einheit nichts hinterlegt ist; 4.00 ohne gültiges `u`. Einen Stand, den die Einheit nicht lesen kann oder der ihre Grenzen verletzt, übernimmt sie gar nicht und fragt erst wieder, wenn der Pi einen anderen `cfg_ver` meldet oder sie neu gestartet ist. Der Kopf aus 1.2 wird hier nicht verwendet, `type` = 5 bleibt frei.
+**Festlegung:** Anfrage `GET c?u=<unit_id>&v=<cfg_ver>` (der Plan nennt nur `v`; ohne `u` müsste der Pi die Einheit aus der Quelladresse erraten).
+
+| Antwort | Bedeutung |
+|---|---|
+| 2.05 mit CBOR-Nutzlast | ein anderer Stand ist hinterlegt |
+| 2.03 | `v` entspricht schon dem Sollstand |
+| 4.04 | für die Einheit ist nichts hinterlegt |
+| 4.00 | kein gültiges `u` |
+
+Einen Stand, den die Einheit nicht lesen kann oder der ihre Grenzen verletzt, übernimmt sie gar nicht und fragt erst wieder, wenn der Pi einen anderen `cfg_ver` meldet oder sie neu gestartet ist. Der Kopf aus 1.2 wird hier nicht verwendet, `type` = 5 bleibt frei.
 
 ### 7.1 CBOR-Teilmenge
 

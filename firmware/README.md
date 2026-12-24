@@ -1,107 +1,108 @@
 # Firmware
 
-| Ordner | Inhalt | Zielhardware | NCS |
-|---|---|---|---|
-| `sensor/` | Zephyr-Anwendung der Sensoreinheit, eigene Board-Definition `sensoreinheit_rev15` | XIAO nRF54LM20A auf PCB Rev. 1.5 | v3.4.2 (gepinnt in `west.yml`) |
-| `bringup/` | Bring-Up-Firmware für frisch bestückte Platinen (Shell `bu …`), nutzt das Board aus `sensor/` | XIAO nRF54LM20A auf PCB Rev. 1.5 | v3.4.2 |
-| `acqtest/` | T-ACQ-0: Minimalprogramm der Erfassungskette Stufe B (DPPI, SPIM23-Listenmodus, GRTC-Anker), Shell `acq …`, Ablauf in `acqtest/README.md` | XIAO nRF54LM20A auf PCB Rev. 1.5 | v3.4.2 |
-| `lib/` | Gemeinsamer Code ohne Zephyr-Abhängigkeit: `ads131m08/` (Rahmen, Befehle, CRC, Registerfelder), `capout/` (Mitschnittformat von `bu cap out`); eingebunden von `sensor/`, `bringup/`, `acqtest/` | – | – |
-| `rcp/` | Bauanleitung und fertige Datei für den Thread-Funkkoprozessor (RCP) am Pi | nRF52840-Dongle | v3.4.2 |
+| Ordner | Was es ist | Wann man es braucht |
+|---|---|---|
+| `sensor/` | Hauptprogramm der Sensoreinheit, enthält auch die Board-Definition `sensoreinheit_rev15` | normaler Betrieb (Feld-Build) und Labor (mit Shell) |
+| [`bringup/`](bringup/README.md) | Prüfprogramm mit Shell `bu …` | frisch bestückte Platine in Betrieb nehmen |
+| [`acqtest/`](acqtest/README.md) | Test der stromsparenden Erfassung per Hardware-Kette (T-ACQ-0) | einmalig, bevor diese Kette ins Hauptprogramm kommt |
+| [`meshtest/`](meshtest/README.md) | Testknoten für Funk und Zeitabgleich, Gegenstelle in [`tools/meshtest/`](../tools/README.md#mesh-test) | Funkmessungen |
+| [`rcp/`](rcp/README.md) | Firmware für das Funkmodul am Pi | Pi einrichten |
+| `lib/` | gemeinsamer Code ohne Zephyr-Abhängigkeit: `ads131m08/` (ADC-Rahmen, Befehle, CRC, Registerfelder), `capout/` (Mitschnittformat) | eingebunden von `sensor/`, `bringup/`, `acqtest/` |
 
-## SDK-Strategie (E9)
+Alles baut mit nRF Connect SDK (NCS) **v3.4.2**. Die Version steht nur in `west.yml`.
 
-- Die NCS-Version steht an genau einer Stelle: `firmware/west.yml`, `revision: v3.4.2`.
-- Das Board `xiao_nrf54lm20a` gibt es in NCS v3.4.2 nicht (erst in `sdk-zephyr` main). Die Sensoreinheit hat deshalb ihre **eigene Board-Definition** in `sensor/boards/hm/sensoreinheit_rev15/`, abgeleitet von den Seeed-Dateien. Damit ist sie von der NCS-Version unabhängig, und die Pinbelegung der Platine steht an einer Stelle.
-- Der nRF52840-Dongle ist im Sample `samples/openthread/coprocessor` bis v3.4.x gelistet, ab dem Entwicklungszweig nicht mehr. Solange die Einheit auf v3.4.2 bleibt, wird der RCP **im selben Workspace, aber in einem getrennten Build-Ordner** gebaut. Wechselt die Einheit später auf v3.5 oder neuer, bekommt der RCP einen eigenen Workspace auf v3.4.2 (siehe `rcp/README.md`).
+| Zielhardware | Ordner |
+|---|---|
+| XIAO nRF54LM20A auf PCB Rev. 1.5 | `sensor/`, `bringup/`, `acqtest/`, `meshtest/` |
+| nRF52840 (Dongle oder nice!nano) | `rcp/`, nice!nano auch `meshtest/` |
+
+## Bauen und Flashen
+
+Aus `C:\nilm` in der Toolchain-Shell (Schritt 4 der [Einrichtung](#einmalige-einrichtung-windows)):
+
+```
+# Feld-Build
+west build -b sensoreinheit_rev15/nrf54lm20a/cpuapp distributed-nilm-sensor/firmware/sensor -d build/sensor
+
+# Labor-Build: Shell und mehr Logging (prj_lab.conf statt prj.conf)
+west build -b sensoreinheit_rev15/nrf54lm20a/cpuapp distributed-nilm-sensor/firmware/sensor -d build/sensor_lab -- -DFILE_SUFFIX=lab
+
+# Flashen über USB-C (eingebauter Debugger des XIAO)
+west flash -d build/sensor --openocd C:/nordic/openocd/xpack-openocd-0.12.0-7/bin/openocd.exe
+
+# Flashen über einen externen J-Link an den SWD-Pads
+west flash -d build/sensor -r nrfutil
+```
+
+`bringup/` und `acqtest/` bauen genauso, die Befehle stehen in ihren READMEs. Konsole: COM-Port des XIAO, 115200 Baud.
+
+**Mit Funk:** `sensor/secrets.conf.example` nach `sensor/secrets.conf` kopieren, Netzwerkschlüssel, Kennung der Einheit und Adresse des Pi eintragen und beim Bauen `-DEXTRA_CONF_FILE=secrets.conf` anhängen (hinter `--`). Ohne diese Angaben misst und speichert die Einheit, der Funk bleibt aus. `secrets.conf` nie committen.
+
+**Anderer ADC-Takt:** Vorgabe ist 8,192 MHz (Einheit 01). Für einen anderen Oszillator ein Overlay mit `clock-frequency` am Knoten `ads131m08` anlegen; `CONFIG_NILM_ADC_CLK_HZ` übernimmt den Wert von dort. Leistungsmodus, OSR und alle Zeitraster folgen daraus (HR/1024, LP/512 oder VLP/256, `sensor/src/adc/adc_raster.h`). Ein abweichendes `CONFIG_NILM_ADC_CLK_HZ` nur in `prj.conf` bricht den Build ab (BUILD_ASSERT). Beim Start misst die Firmware den Takt nach und verweigert den Messbetrieb bei mehr als 1 % Abweichung.
 
 ## Einmalige Einrichtung (Windows)
 
-Workspace-Ordner: `C:\nilm` (nicht in OneDrive: west legt Tausende Dateien an, OneDrive-Sync und lange Pfade stören den Build). Dieses Repository liegt darin als `C:\nilm\distributed-nilm-sensor`.
+Der Workspace liegt in `C:\nilm`, dieses Repository darin als `C:\nilm\distributed-nilm-sensor`. Nicht in OneDrive: west legt Tausende Dateien an, Synchronisierung und lange Pfade stören den Build.
 
-1. **Lange Pfade für Git** (einmalig):
+1. **Lange Pfade für Git** erlauben:
    ```
    git config --global core.longpaths true
    ```
-2. **nRF Util** herunterladen (nordicsemi.com → Products → Development tools → nRF Util), `nrfutil.exe` z. B. nach `C:\nordic\bin` legen und diesen Ordner in den PATH aufnehmen.
-3. **SDK-Manager und Toolchain** (bringt west, CMake, Ninja, Python, Zephyr-SDK/GCC, dtc mit):
+2. **nRF Util** herunterladen (nordicsemi.com → Products → Development tools → nRF Util), `nrfutil.exe` z. B. nach `C:\nordic\bin` legen und den Ordner in den PATH aufnehmen.
+3. **Toolchain** installieren (enthält west, CMake, Ninja, Python, Compiler, dtc):
    ```
    nrfutil install sdk-manager
    nrfutil sdk-manager toolchain install --ncs-version v3.4.2
    ```
-4. **Shell mit Toolchain öffnen** (alle west-Befehle darin ausführen):
+4. **Toolchain-Shell** öffnen, alle `west`-Befehle laufen darin:
    ```
    nrfutil sdk-manager toolchain launch --ncs-version v3.4.2 --terminal
    ```
-5. **Workspace anlegen und NCS laden** (mehrere GB, dauert):
+5. **Workspace** anlegen und NCS laden (mehrere GB):
    ```
    cd C:\nilm
    west init -l --mf firmware/west.yml distributed-nilm-sensor
    west update
    west zephyr-export
    ```
-6. **VS Code** mit dem Erweiterungspaket „nRF Connect for VS Code“. Unter „Manage SDKs“ bzw. beim Öffnen der Anwendung den Workspace `C:\nilm` und die Toolchain v3.4.2 wählen, dann „Open an existing application“ → `C:\nilm\distributed-nilm-sensor\firmware\sensor`.
-7. **OpenOCD** (für `west flash` über USB-C): xPack OpenOCD 0.12.0-7 für win32-x64 nach `C:\nordic\openocd` entpacken.
-8. Optional: **SEGGER J-Link Software** (nur nötig, wenn über ein nRF54L15-DK als J-Link geflasht wird).
+6. **OpenOCD** für das Flashen über USB-C: [xPack OpenOCD](https://github.com/xpack-dev-tools/openocd-xpack) 0.12.0-7 (win32-x64) nach `C:\nordic\openocd` entpacken. Die Toolchain v3.4.2 bringt es nicht mit. Getestet am 13.11.2026 über den CMSIS-DAP-Debugger des XIAO. Ist der Chip beim ersten Mal gesperrt, löscht und entsperrt OpenOCD ihn selbst; die Seeed-Demo ist danach weg.
+7. **VS Code** mit dem Erweiterungspaket „nRF Connect for VS Code“: unter „Manage SDKs“ oder beim Öffnen der Anwendung Workspace `C:\nilm` und Toolchain v3.4.2 wählen, dann „Open an existing application“ → `C:\nilm\distributed-nilm-sensor\firmware\sensor`.
+8. Optional: **SEGGER J-Link Software**, nur für das Flashen über ein nRF54L15-DK.
 
-## Bauen und Flashen
-
-Aus `C:\nilm` in der Toolchain-Shell:
-
-```
-# Feld-Build
-west build -b sensoreinheit_rev15/nrf54lm20a/cpuapp distributed-nilm-sensor/firmware/sensor -d build/sensor
-
-# Labor-Build (Shell, mehr Logging) statt prj.conf mit prj_lab.conf
-west build -b sensoreinheit_rev15/nrf54lm20a/cpuapp distributed-nilm-sensor/firmware/sensor -d build/sensor_lab -- -DFILE_SUFFIX=lab
-
-# T-ACQ-0 (Erfassungskette Stufe B)
-west build -b sensoreinheit_rev15/nrf54lm20a/cpuapp distributed-nilm-sensor/firmware/acqtest -d build/acqtest
-
-# Flashen über den Onboard-Debugger des XIAO (USB-C, CMSIS-DAP, OpenOCD)
-west flash -d build/sensor --openocd C:/nordic/openocd/xpack-openocd-0.12.0-7/bin/openocd.exe
-
-# Flashen über externen J-Link (z. B. nRF54L15-DK an den SWD-Pads)
-west flash -d build/sensor -r nrfutil
-```
-
-Konsole: serielles Terminal am COM-Port des XIAO-Debuggers, 115200 Baud.
-
-ADC-Takt: `CONFIG_NILM_ADC_CLK_HZ` übernimmt `clock-frequency` des Knotens `ads131m08` aus der Board-Definition (8,192 MHz, X1 auf Einheit 01). Leistungsmodus und OSR folgen daraus (HR/1024, LP/512, VLP/256), ebenso alle Raster (`sensor/src/adc/adc_raster.h`). Für einen anderen Oszillator ein Overlay mit `clock-frequency` anlegen; ein abweichender Wert nur in `prj.conf` bricht den Build ab (BUILD_ASSERT). Beim Start misst die Firmware die DRDY-Periode und verweigert den Messbetrieb bei mehr als 1 % Abweichung.
-
-Labor-Build, wichtigste Kommandos:
+## Shell im Labor-Build
 
 | Kommando | Zweck |
 |---|---|
-| `adc info\|probe\|reg\|wreg\|gc\|sclk\|offset`, `acq stats\|start\|stop` | ADC und Erfassung |
-| `cap run\|out\|info\|rms` | Mitschnitt, Format wie `bu cap`, `tools/capture/capture.py run --prefix cap` |
-| `cfg show\|unit\|server\|ch` | Konfiguration, wird im Flash gespeichert |
+| `adc info\|probe\|reg\|wreg\|gc\|sclk\|offset` | ADC prüfen und Register lesen oder schreiben |
+| `acq stats\|start\|stop` | Erfassung steuern, Zähler |
+| `cap run\|out\|info\|rms` | Mitschnitt, auch über [`capture.py run --prefix cap`](../tools/capture/README.md) |
+| `cfg show\|unit\|server\|ch` | Konfiguration, bleibt im Flash gespeichert |
 | `cal ch <k> <mA>`, `cal gain`, `cal offset` | Kalibrierung gegen ein Referenzgerät |
-| `det`, `store`, `net [send]`, `pwr [lager]`, `reboot` | Zähler der Erkennung, Flash-Ringe, Funk, Betriebszustand |
+| `det`, `store`, `net [send]` | Zähler der Erkennung, Flash-Ringe, Funk |
+| `pwr [lager]`, `reboot` | Betriebszustand (`lager` schaltet ab), Neustart |
 
-## Module der Sensoreinheit (`sensor/src/`)
+## Aufbau von `sensor/src/`
 
 | Ordner | Aufgabe |
 |---|---|
-| `adc/`, `acq/` | ADS131M08, Erfassung Stufe A (CPU liest je DRDY), Abtastzeit |
+| `adc/`, `acq/` | ADS131M08 ansteuern, Abtastwerte lesen und mit Zeit versehen |
 | `det/` | Schaltereignisse und 1-s-Effektivwerte. `det_core.c` ist reines C und liefert dieselben Events wie die Referenz `tools/detector/` |
 | `store/` | drei Ringe im externen Flash (Events, RMS, Rohdaten); gelöscht wird erst nach Quittung oder bei vollem Ring |
 | `net/`, `tsync/` | Thread als schlafendes Endgerät, CoAP zum Pi, Zeitabgleich |
 | `cfg/` | Konfiguration im Flash, Übernahme vom Pi |
-| `pwr/` | Zustände MESSEN, ANALOG_AUS, AKKU_LEER, LAGER |
-| `ui/`, `diag/` | OLED und Taster, Watchdog, Prüfeingang, Shell |
+| `pwr/` | Betriebszustände, z. B. MESSEN, ANALOG_AUS, AKKU_LEER, LAGER |
+| `ui/`, `diag/` | OLED und Taster; Watchdog, Prüfeingang, Shell |
 
-Zum Funknetz gehören Netzwerkschlüssel, Kennung und Adresse des Pi: `sensor/secrets.conf.example`. Ohne sie misst und speichert die Einheit, der Funk bleibt aus.
+Noch am Gerät zu bestätigen [prüfen]:
 
-Bewusste Festlegungen, die sich am Gerät noch bewähren müssen [prüfen]:
+- **Erfassung:** Bisher liest die CPU jede Abtastung selbst (Stufe A) und wacht dafür jedes Mal auf, das kostet Strom. Die Hardware-Kette ohne CPU (Stufe B) folgt, sobald `acqtest/` auf der Platine gelaufen ist.
+- **Erkennung:** Neben dem Vergleich der letzten Halbwellen gibt es einen langsamen Vergleich über 1 s für sanft anlaufende Verbraucher. Solche Events tragen das Flag „Zeit grob“.
+- **Akku:** Ladezustand aus einer geschätzten Spannungstabelle, abschalten bei 3,05 V, wieder an bei 3,30 V [Schätzung].
+- **Prüfeingang P1.00:** nur im Labor-Build. Er erzeugt ein Pseudo-Event mit `det` = 255, das der Pi nicht auswertet.
 
-- Neben dem Vergleich der letzten Halbwellen gibt es einen langsamen Vergleich über 1 s. Er erkennt sanft anlaufende Verbraucher; solche Events tragen das Flag „Zeit grob“.
-- Ladezustand aus einer geschätzten Spannungstabelle, Schwellen 3,05 V (abschalten) und 3,30 V (wieder an) [Schätzung].
-- Prüfeingang P1.00 nur im Labor-Build; er erzeugt ein Pseudo-Event mit `det` = 255, das der Pi nicht auswertet.
-- Erfassung Stufe B (DMA-Kette ohne CPU) fehlt, bis `acqtest/` auf der Hardware gelaufen ist. Bis dahin wacht die CPU bei jeder Abtastung auf, der Energiebedarf ist entsprechend höher.
+## Regeln für den Code
 
-## Funktionsköpfe
-
-Jede Funktion hat einen Kopf im Doxygen-Format. VS Code, Antigravity und CLion zeigen ihn an, wenn der Mauszeiger auf dem Aufruf steht.
+**Funktionsköpfe:** Jede Funktion hat einen Doxygen-Kopf, den VS Code, Antigravity und CLion beim Überfahren des Aufrufs anzeigen.
 
 ```c
 /**
@@ -119,22 +120,27 @@ Jede Funktion hat einen Kopf im Doxygen-Format. VS Code, Antigravity und CLion z
 - `static`-Funktionen: Kopf direkt über der Definition in der `.c`.
 - `@param[in,out]` für Zeiger, die gelesen und geändert werden.
 
-## Modultests (ohne Hardware)
+**Board-Definition:** Alle Pins stehen in [`sensor/boards/hm/sensoreinheit_rev15/`](sensor/boards/hm/sensoreinheit_rev15/README.md). Für eine neue Platinenrevision den Ordner kopieren (`sensoreinheit_rev16`), nicht den alten ändern.
+
+## Warum eigenes Board und feste SDK-Version
+
+- **Eine Stelle für die Version:** `revision: v3.4.2` in `west.yml`. Ein Wechsel ist diese eine Zeile plus `west update`, als eigener Commit.
+- **Eigene Board-Definition:** NCS v3.4.2 kennt `xiao_nrf54lm20a` nicht (erst `sdk-zephyr` main). Die eigene Definition ist von den Seeed-Dateien abgeleitet. Sie macht die Einheit von der NCS-Version unabhängig und hält die Pinbelegung an einer Stelle.
+- **RCP im selben Workspace, eigener Build-Ordner:** Das Sample `samples/openthread/coprocessor` listet den nRF52840-Dongle nur bis v3.4.x. Wechselt die Einheit auf v3.5 oder neuer, bekommt der RCP einen eigenen Workspace auf v3.4.2 ([Anleitung](rcp/README.md#bei-problemen)).
+
+## Modultests ohne Hardware
 
 ```
 west twister -p native_sim -T distributed-nilm-sensor/firmware
 ```
 
-Im Linux-Container ohne 32-bit-Multilib `-p native_sim/native/64`. Enthalten: `sensor/tests/adc` (ads131m08-Bibliothek, Modul `adc` gegen einen simulierten ADS131M08, Raster für 8,192 MHz und 2,000 MHz, Mitschnittformat), `sensor/tests/proto`, `sensor/tests/{cfg,store,logic,det}`, `sensor/tests/net` (Ablauf in `net.c` mit nachgebildetem OpenThread und Pi; braucht die OpenThread-Header aus dem NCS), `bringup/tests/ads_ll`, `acqtest/tests/anchor_stats`.
+Unter Linux ohne 32-bit-Bibliotheken `-p native_sim/native/64`.
 
-Die Toolchain v3.4.2 bringt kein OpenOCD mit. Getestet am 13.11.2026: xPack OpenOCD 0.12.0-7 (github.com/xpack-dev-tools/openocd-xpack, entpackt nach `C:\nordic\openocd`) flasht das XIAO über CMSIS-DAP. Beim ersten Mal war der Chip gesperrt (AP lock); OpenOCD hat ihn automatisch gelöscht und entsperrt, die Seeed-Demo ist damit weg.
-
-## Board-Definition anpassen
-
-Alle Pins der Platine stehen in `sensor/boards/hm/sensoreinheit_rev15/`:
-
-- `sensoreinheit_rev15_nrf54lm20a_cpuapp.dts`: Trägerplatine (ADS131M08, Taster, OLED, OLED_EN, EH_ON)
-- `xiao_nrf54lm20a_modul.dtsi`: was auf dem XIAO sitzt (nPM1300, Flash-Partitionen, Takte, LEDs, Konsole)
-- `sensoreinheit_rev15-pinctrl.dtsi`: Pin-Multiplexing von UART20, SPIM23, TWIM22, SPIM00
-
-Bei einer neuen Platinenrevision den Ordner kopieren (`sensoreinheit_rev16`) statt den alten zu ändern.
+| Test | Prüft |
+|---|---|
+| `sensor/tests/adc` | ADC-Bibliothek, Modul `adc` gegen einen simulierten ADS131M08, Zeitraster (8,192 und 2,000 MHz), Mitschnittformat |
+| `sensor/tests/proto` | Paketformat gegen die Testvektoren aus `proto/` |
+| `sensor/tests/net` | Funkablauf mit nachgebildetem OpenThread und Pi (braucht die OpenThread-Header aus dem NCS) |
+| `sensor/tests/cfg`, `store`, `det` | Konfiguration, Flash-Ringe, Erkennung |
+| `sensor/tests/logic` | Sendeplanung, Zeitabgleich, Betriebszustände, Neustartgrund, RMS-Pakete, Anzeige |
+| `bringup/tests/ads_ll`, `acqtest/tests/anchor_stats` | ADC-Bibliothek, Ankerauswertung |

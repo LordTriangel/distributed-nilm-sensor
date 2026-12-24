@@ -1,27 +1,50 @@
-# Mitschnitt mit der Bring-Up-Firmware
+# Mitschnitt über USB
 
-`capture.py` holt einen Mitschnitt von `bu cap run` / `bu cap out` über die Konsole des XIAO und rechnet in Strom um. Vorgehen und Skalierung: `docs/bringup/BRINGUP-FIRMWARE-PLAN.md` Abschnitt 11.
+`capture.py` löst auf der Einheit einen Mitschnitt aus, liest ihn über die serielle Konsole und rechnet ihn in Strom um. `analyse.py` berechnet daraus Kennwerte. Vorgehen und Skalierung: [BRINGUP-FIRMWARE-PLAN.md](../../docs/bringup/BRINGUP-FIRMWARE-PLAN.md), Abschnitt 11.
 
 ```
-pip install pyserial matplotlib
+pip install pyserial matplotlib numpy
+```
+
+## Aufzeichnen
+
+Vorher PuTTY oder ein anderes Terminal schließen, der COM-Port muss frei sein.
+
+```
+# 2 s, alle Kanäle
 python capture.py run --port COM11 --ms 2000 --out wasserkocher
+# 3 s, nur Kanal 0, Start beim Einschalten (Strom über 300 mA)
 python capture.py run --port COM11 --ms 3000 --mask 0x01 --trig-ma 300 --out led_lampe
+# gespeicherte Konsolenausgabe umrechnen, Kanal 0 mit Korrekturfaktor
 python capture.py parse putty.log --out led_lampe --cal 0=1.012
-pytest tests
 ```
 
-Die serielle Konsole muss frei sein (PuTTY/Terminal vorher schließen).
+| Firmware auf der Einheit | Option |
+|---|---|
+| `bringup` | keine (`--prefix "bu cap"` ist Standard) |
+| `sensor`, Labor-Build | `--prefix cap` |
+| `acqtest` | `--prefix acq` |
 
-`--out` ist der Name ohne Endung, Punkte darin sind erlaubt (`--out lampe_0.5A` ergibt `lampe_0.5A.csv`, `.json` und `.png`). Vorhandene Mitschnitte werden nicht überschrieben: der nächste mit demselben Namen heißt `lampe_0.5A_2`; der tatsächliche Name steht in der letzten Zeile der Ausgabe.
+Ergebnis sind `<name>.csv`, `.json` und `.png`. `--out` ist der Name ohne Endung, Punkte darin sind erlaubt (`lampe_0.5A`). Vorhandenes wird nie überschrieben: Der nächste Mitschnitt heißt `<name>_2`, der tatsächliche Name steht in der letzten Zeile der Ausgabe.
 
-## Auswertung
+## Auswerten
 
-`analyse.py` rechnet aus den CSV-Dateien die Kennwerte (braucht `numpy`):
+**Kennwerte je Kanal** (`datei`):
 
 ```
-python analyse.py datei wasserkocher_steady.csv wasserkocher_ein.csv --md auswertung.md
+python analyse.py --md auswertung.md datei wasserkocher_steady.csv wasserkocher_ein.csv
+```
+
+- Immer: Gleichanteil, Effektivwert (auch je 20 ms), Grundschwingung, Frequenz, Spitze, Scheitelfaktor, THD bis zur 20. Harmonischen.
+- Bei mehreren Kanälen: Verhältnis und Phase gegen den ersten Kanal.
+- Bei ausgelösten Mitschnitten: Spitze in den ersten 100 ms und ab wann der Strom innerhalb 1 % des Endwerts bleibt. Die übrigen Kennwerte beginnen dort erst nach `--skip` (Standard 0,5 s).
+
+**Linearität über Windungen** (`lin`), Zahl hinter dem Doppelpunkt = Durchgänge N:
+
+```
 python analyse.py lin lin_N1.csv:1 lin_N2.csv:2 lin_N4.csv:4 --ch CH0 --ref CH1
 ```
 
-- `datei`: je Kanal Gleichanteil, Effektivwert, Grundschwingung, Frequenz, Spitze, Scheitelfaktor, THD bis H20, 20-ms-Effektivwerte; bei mehreren Kanälen Verhältnis und Phase gegen den ersten Kanal; bei ausgelösten Mitschnitten das Einschalten (Spitze in den ersten 100 ms, ab wann innerhalb 1 % des Endwerts). Ausgelöste Mitschnitte werden für die Kennwerte erst ab `--skip` (Standard 0,5 s) ausgewertet.
-- `lin`: Linearität über Windungen. Der Kanal `--ch` sieht den Leiter N-mal, der Bezugskanal `--ref` einmal am selben Leiter; so kürzt sich eine Änderung der Last zwischen den Dateien heraus. Ohne Zangenwert prüft das nur die Linearität, nicht den absoluten Maßstab.
+`--ch` sieht den Leiter N-mal, `--ref` einmal am selben Leiter. So kürzt sich eine Laständerung zwischen den Dateien heraus. Ohne Vergleichsmessung mit einer Stromzange zeigt das nur die Linearität, nicht den absoluten Maßstab.
+
+Tests: `pytest tests`
