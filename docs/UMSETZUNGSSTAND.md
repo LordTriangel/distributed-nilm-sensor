@@ -67,7 +67,7 @@ In der Cloud gebaut und getestet, **nichts davon lief bisher auf der Hardware od
 | `nilm-proc` 6.5, Export, Überwachung, Sicherung | 🔶 | `pi/tests/test_prep.py` |
 | `nilm-chan`, nur messend | 🔶 | `pi/tests/test_chan.py` gegen nachgebildetes `ot-ctl` |
 | Funktionsköpfe (Doxygen) in `sensor/` und `lib/`, Code vereinfacht | 🔶 | 22.12.: PR #13; ztest 133/133, `pytest tools` 59, Feld-Build 298 704 B FLASH / 165 128 B RAM, Labor-Build 403 644 B / 489 568 B; nicht auf Hardware gelaufen |
-| Board-Definition: LFXO 13 pF, RGB-LED aktiv low, LDO1 aus | 🔶 | 23.12., Freigabe Noah, Commit `1901210`; `sensor` (Feld, Labor), `acqtest`, `bringup`, `meshtest` mit NCS v3.4.2 gebaut; Driftmessung (Ziel < 10 ppm) und LED am Board offen |
+| Board-Definition: LFXO 13 pF, RGB-LED aktiv low, LDO1 aus | 🔶 | 23.12., Freigabe Noah, Commit `1901210`; `sensor` (Feld, Labor), `acqtest`, `bringup`, `meshtest` mit NCS v3.4.2 gebaut. Drift an Einheit 01 am 23.12.: +37,9 ppm mit 17 pF, −33,9 ppm mit 13 pF, Ziel < 10 ppm verfehlt (`docs/bringup/einheit-01-drift-2026-12-23.md`); 14,5 und 15 pF messen, LED am Board offen |
 | `acq` Stufe B | ⬜ | wartet auf T-ACQ-0 auf der Hardware |
 
 ## Erkenntnisse und Abweichungen vom Plan
