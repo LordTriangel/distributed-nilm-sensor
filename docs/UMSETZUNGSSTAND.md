@@ -64,6 +64,7 @@ In der Cloud gebaut und getestet, **nichts davon lief bisher auf der Hardware od
 | `store` Flash-Ringe, `cfg` Konfiguration | 🔶 | ztest `store` (auch Stromausfall beim Schreiben), `cfg` |
 | `net`, `tsync` (Thread-SED, CoAP, Zeitabgleich) | 🔶 | Paketbildung und Ablauf in ztest `logic`; Funkbetrieb nicht erprobt |
 | `pwr`, `diag`, `ui` | 🔶 | ztest `logic`; Akkuschwellen und Ladezustand sind Schätzwerte |
+| Festlegungen aus `proto/FORMAT.md` vollständig umgesetzt, Fehler aus dem Abgleich behoben, Kommentare im ganzen Repo | 🔶 | 24.12.: Zweig `claude/project-thread-xw9zc1`, Zuordnung zu Code und Tests in `proto/FORMAT.md` 10; ztest 158/158, `pi` 186, `tools` 69 Tests grün; `sensor` (Feld 300 476 B FLASH / 165 960 B RAM, Labor 406 216 B / 490 408 B = 93,7 %), `bringup` (8,192 und 4,096 MHz), `acqtest`, `meshtest` mit NCS v3.4.2 gebaut; nicht auf Hardware oder Pi gelaufen |
 | `nilm-proc` 6.5, Export, Überwachung, Sicherung | 🔶 | `pi/tests/test_prep.py` |
 | `nilm-chan`, nur messend | 🔶 | `pi/tests/test_chan.py` gegen nachgebildetes `ot-ctl` |
 | Funktionsköpfe (Doxygen) in `sensor/` und `lib/`, Code vereinfacht | 🔶 | 22.12.: PR #13; ztest 133/133, `pytest tools` 59, Feld-Build 298 704 B FLASH / 165 128 B RAM, Labor-Build 403 644 B / 489 568 B; nicht auf Hardware gelaufen |
