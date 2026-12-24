@@ -54,7 +54,11 @@ void status_fill(struct nilm_status *m, uint8_t kind)
 	m->parent_rloc16 = ni.parent_rloc16;
 	/* u16-Zähler laufen über, der Pi bildet Differenzen */
 	m->cnt_crc = (uint16_t)as.crc_errors;
-	m->cnt_lost_blocks = (uint16_t)(di.lost_blocks + as.overruns);
+	/*
+	 * Nach einer verpassten DRDY-Flanke verwirft acq den angefangenen Block und setzt neu auf
+	 * (resyncs). det sieht davon nur einen ersten Block und zählt nichts, deshalb hier.
+	 */
+	m->cnt_lost_blocks = (uint16_t)(di.lost_blocks + as.overruns + as.resyncs);
 	m->cnt_chain_restart = (uint16_t)as.restarts;
 	m->cnt_overflow = (uint16_t)(ss.lost[STORE_EV] + ss.lost[STORE_RMS] + ss.lost[STORE_RAW] +
 				     rec_dropped());

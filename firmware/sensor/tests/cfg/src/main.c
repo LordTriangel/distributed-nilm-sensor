@@ -126,7 +126,11 @@ ZTEST(cfg, test_check_ranges)
 	BAD(raw.pre_samples, 161);
 	BAD(op.rms_interval_ms, 1500);
 	BAD(op.poll_active_ms, 20000);
-	BAD(op.max_payload, 100);
+	BAD(op.max_payload, 145);
+	BAD(op.max_payload, 513);
+	c = good;
+	c.op.max_payload = 146; /* genau ein Hello */
+	zassert_is_null(cfg_check(&c));
 }
 
 ZTEST_SUITE(cfg, NULL, NULL, before, NULL, NULL);

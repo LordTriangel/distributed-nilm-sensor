@@ -149,6 +149,16 @@ int acq_block_get(struct acq_block *blk, k_timeout_t timeout);
  */
 uint32_t acq_block_check(const struct acq_block *blk, uint32_t *n_crc);
 
+/**
+ * @brief Laufende Erfassung mit den vorgemerkten Verstärkungen neu starten.
+ *
+ * Steht sie (ANALOG_AUS, AKKU_LEER, acq stop), geschieht nichts: Der Analogteil soll dann
+ * ausbleiben, und der nächste acq_start() nimmt die neuen Werte ohnehin.
+ *
+ * @return Ergebnis von acq_start() oder -ECANCELED, wenn die Erfassung steht
+ */
+int acq_restart(void);
+
 /** Neuaufbauten ohne brauchbaren Block dazwischen, danach ANALOG_AUS (acq_recover()) */
 #define ACQ_RECOVER_MAX 3
 
@@ -159,7 +169,7 @@ uint32_t acq_block_check(const struct acq_block *blk, uint32_t *n_crc);
  * 4.9). Nach ACQ_RECOVER_MAX Neuaufbauten ohne brauchbaren Block dazwischen: Erfassung stoppen, X1
  * aus, pwr meldet ANALOG_AUS; kein Neustart-Kreislauf (F-SE-09).
  *
- * @return Ergebnis von acq_start() oder -ENODEV, wenn aufgegeben wurde
+ * @return Ergebnis von acq_restart() oder -ENODEV, wenn aufgegeben wurde
  */
 int acq_recover(void);
 
@@ -206,5 +216,15 @@ static inline uint64_t acq_frame_time_us(uint64_t prev_anchor_us, const struct a
  * @return Messergebnis; frames = 0 heißt: keine Messung
  */
 const struct adc_offset *acq_start_offset(void);
+
+/**
+ * @brief Erfolgreiche acq_start() zählen.
+ *
+ * Damit erkennt det, ob acq_start_offset() seit dem letzten Lesen neu ist. ACQ_BLK_F_FIRST genügt
+ * dafür nicht, es steht auch nach einem bloßen Resync.
+ *
+ * @return Anzahl seit dem Einschalten
+ */
+uint32_t acq_start_count(void);
 
 #endif /* NILM_ACQ_H */

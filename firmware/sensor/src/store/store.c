@@ -97,10 +97,14 @@ static int load_cb(const char *key, size_t len, settings_read_cb read_cb, void *
 
 /**
  * @brief Quittungsstand und Statusnummer in die Settings schreiben. Nur mit gehaltener Sperre.
+ *
+ * Sind die Ringe nach einem Fehler in store_init() nicht offen, bleibt der geladene Quittungsstand
+ * stehen: Die Ringe im RAM stehen dann auf 0, und damit begänne die Zählung nach dem nächsten
+ * Neustart von vorn. Die Statusnummer läuft auch ohne Ringe weiter.
  */
 static void save(void)
 {
-	for (unsigned int i = 0; i < STORE_KINDS; i++) {
+	for (unsigned int i = 0; ready && i < STORE_KINDS; i++) {
 		saved.ack[i] = rings[i].ack;
 	}
 	if (settings_save_one(SETTINGS_KEY, &saved, sizeof(saved)) != 0) {

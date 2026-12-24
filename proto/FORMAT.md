@@ -1,6 +1,6 @@
 # Paketformate Sensoreinheit ↔ Pi
 
-Stand 20.12.2026, Protokollversion **1** (Messdaten, CoAP) und **2** (Zeitabgleich, UDP). Grundlage ist der Softwareplan v1.4, Abschnitte 7.2, 7.3 und 8.3, im privaten Arbeits-Repo (`software/SOFTWARE-UMSETZUNGSPLAN.md`). Wo der Plan etwas offen lässt, steht hier eine **Festlegung (Vorschlag)**; alle sind in Abschnitt 10 gesammelt und gehen zurück in den Plan.
+Stand 24.12.2026, Protokollversion **1** (Messdaten, CoAP) und **2** (Zeitabgleich, UDP). Grundlage ist der Softwareplan v1.4, Abschnitte 7.2, 7.3 und 8.3, im privaten Arbeits-Repo (`software/SOFTWARE-UMSETZUNGSPLAN.md`). Wo der Plan etwas offen ließ, steht hier eine **Festlegung**. Abschnitt 10 nennt zu jeder, wo sie umgesetzt und womit sie geprüft ist.
 
 Umsetzungen, die gegen dieselben Testvektoren (Abschnitt 9) geprüft werden:
 
@@ -18,7 +18,7 @@ Umsetzungen, die gegen dieselben Testvektoren (Abschnitt 9) geprüft werden:
 | Messdaten | CoAP, UDP 5683, bestätigte Nachrichten (CON), Einheit fragt, Pi antwortet | `POST e` Events, `POST r` RMS-Reihe, `POST w` Rohdatenstück, `POST s` Status, `GET c` Konfiguration |
 | Zeitabgleich | eigenes UDP-Protokoll, Port 5690 | Anfrage, Antwort, Nachtrag (Abschnitt 8) |
 
-Die Nutzlast einer CoAP-Nachricht ist höchstens **512 Byte** lang (gilt in beide Richtungen, auch für die Konfiguration). Blockweise Übertragung wird nicht verwendet.
+Die Nutzlast einer CoAP-Nachricht ist höchstens **512 Byte** lang (gilt in beide Richtungen, auch für die Konfiguration). Bei schlechter Funkverbindung senkt `op.max_payload` (Abschnitt 7.2) die Grenze für alles, was die Einheit sendet. Blockweise Übertragung wird nicht verwendet.
 
 ### 1.2 Kopf der Messdaten (8 Byte)
 
@@ -48,14 +48,18 @@ Beide Dekoder prüfen in dieser Reihenfolge und melden den ersten Verstoß. Die 
 | 7 | Länge ≠ aus den Feldern berechnete Gesamtlänge: kürzer → `short` (abgeschnitten), länger → `length` (Bytes zu viel) | `short` / `length` |
 | 8 | Feldwert in einem Datensatz unzulässig | `range` |
 
-Beim Kodieren gelten dieselben Regeln (C: Rückgabe `NILM_PROTO_E_RANGE`, zusätzlich `NILM_PROTO_E_NOSPC` bei zu kleinem Puffer). **Festlegung (Vorschlag):** Längen sind in Version 1 streng; ein angehängtes Feld bedeutet eine neue Version. Reservierte Felder (`rsv`) werden als 0 gesendet und beim Lesen ignoriert. Unbekannte Bits in Flag-Feldern werden nicht abgewiesen.
+Beim Kodieren gelten dieselben Regeln (C: Rückgabe `NILM_PROTO_E_RANGE`, zusätzlich `NILM_PROTO_E_NOSPC` bei zu kleinem Puffer). **Festlegung:** Längen sind in Version 1 streng; ein angehängtes Feld bedeutet eine neue Version. Reservierte Felder (`rsv`) werden als 0 gesendet und beim Lesen ignoriert. Unbekannte Bits in Flag-Feldern werden nicht abgewiesen.
 
 Antwort des Pi: 4.00 bei jedem dieser Fehler (Text des Fehlers als Nutzlast), 5.03, wenn die Datenbank nicht schreiben kann. Die Einheit verwirft eine Nachricht nach drei 4.00 und zählt das; nach 5.03 wiederholt sie später.
 
+**Festlegung, nicht speicherbare Werte:** Der Codec lässt jeden u64 und jeden float32 zu, die Datenbank nicht: SQLite kennt nur 64-bit-Ganzzahlen mit Vorzeichen, scheitert also ab 2^63, und macht aus NaN ein NULL. Der Pi beantwortet deshalb Einheitenzeiten über 2^52 µs (142 Jahre Laufzeit; bis dahin bleiben auch die Umrechnungen in UTC exakt) und ein `lsb_na`, das NaN oder unendlich ist, mit 4.00. Mit 5.03 würde die Einheit ein solches Paket endlos wiederholen. Zeitabgleich-Pakete mit solchen Zeiten verwirft er ohne Antwort.
+
+**Festlegung, ausbleibende Antwort:** Die Einheit wiederholt sofort und verwirft nie. Ab dem 10. unbeantworteten CoAP-Austausch in Folge legt sie vor jedem weiteren Versuch 30 s Pause ein, bis wieder eine Antwort kommt oder sie sich neu am Netz anmeldet [Schätzung, spart Akku, wenn der Pi länger aus ist].
+
 ### 1.4 Nummern, Bündel, Epochen
 
-- Jede Datenart hat ihre eigene fortlaufende Nummer (u32): `seq` der Events (je Event), `seq` der RMS-Pakete (je Paket = ein Eintrag im Ring `rms_log`), `raw_id` der Rohdatenfenster (je Fenster), `seq` der Statusmeldungen. Die Nummern zählen über Neustarts weiter (sie stehen im Flash).
-- **Festlegung (Vorschlag):** Eine neue Einheit (leerer Flash) beginnt jede Nummer bei **1**; 0 kommt nicht vor (`raw_id` = 0 heißt im Event „kein Fenster“). Der Pi zählt deshalb auch eine Lücke vor der ersten empfangenen Nummer. Ein Überlauf von u32 ist nicht vorgesehen (bei 2000 Events am Tag nach 5800 Jahren).
+- Jede Datenart hat ihre eigene fortlaufende Nummer (u32): `seq` der Events (je Event), `seq` der RMS-Reihen (je Eintrag im Ring `rms_log`; ein Eintrag kann mehrere Pakete füllen, Abschnitt 4), `raw_id` der Rohdatenfenster (je Fenster), `seq` der Statusmeldungen. Die Nummern zählen über Neustarts weiter (sie stehen im Flash).
+- **Festlegung:** Eine neue Einheit (leerer Flash) beginnt jede Nummer bei **1**; 0 kommt nicht vor (`raw_id` = 0 heißt im Event „kein Fenster“). Der Pi zählt deshalb auch eine Lücke vor der ersten empfangenen Nummer. Ein Überlauf von u32 ist nicht vorgesehen (bei 2000 Events am Tag nach 5800 Jahren).
 - Ein Paket enthält nur Einträge **einer** `boot_id`; das Bündel endet an jedem Wechsel. Ein Events-Paket enthält nur fortlaufende Nummern (`first_seq` … `first_seq + count − 1`); nach einem Ringüberlauf beginnt das nächste Paket an der ersten noch vorhandenen Nummer.
 - Die Einheit sendet strikt nacheinander (ein offener Austausch). Die Antwort quittiert die **letzte Nummer des Pakets** (Abschnitt 2). Lücken erkennt und zählt der Pi.
 
@@ -75,13 +79,13 @@ Antwort des Pi: 4.00 bei jedem dieser Fehler (Text des Fehlers als Nutzlast), 5.
 | Offset | Feld | Typ | Bedeutung |
 |---|---|---|---|
 | 0 | `ack_seq` | u32 | letzte Nummer des gespeicherten Pakets (bei `w` siehe Abschnitt 5) |
-| 4 | `cfg_ver` | u16 | Sollstand der Konfiguration; **Festlegung (Vorschlag):** 0 = für diese Einheit ist keine Konfiguration hinterlegt |
+| 4 | `cfg_ver` | u16 | Sollstand der Konfiguration; **Festlegung:** 0 = für diese Einheit ist keine Konfiguration hinterlegt |
 | 6 | `flags` | u16 | Bit 0: bitte Status senden; Bit 1: Zeitabgleich jetzt; übrige 0 |
 | 8 | `next_offset` | u16 | **nur** in der Antwort auf `w` (dann 10 Byte): erster noch fehlender Abtastwert |
 
 Länge 8 oder 10 Byte, sonst `length` (< 8: `short`). Die Antwort hat keinen Kopf; sie gehört über das CoAP-Token zur Anfrage.
 
-**Festlegung (Vorschlag) für die Flags** (der Plan nennt nur ihre Bedeutung): Bit 0 setzt der Pi, wenn von der Einheit seit 25 min (2,5 Statusintervalle) kein Status kam, Bit 1, wenn seit 15 min kein Zeitabgleich ankam. Beide gelten je Einheit, nicht je Epoche, damit das Nachsenden alter Epochen keine Schleife auslöst.
+**Festlegung für die Flags** (der Plan nennt nur ihre Bedeutung): Bit 0 setzt der Pi, wenn von der Einheit seit 25 min kein Status kam, Bit 1, wenn seit 15 min kein Zeitabgleich ankam. Sind längere Intervalle hinterlegt, gelten 2,5 Statusintervalle und 1,5 Abstände der Serien, sonst wäre die Meldung bei jeder Quittung überfällig. Beide gelten je Einheit, nicht je Epoche, damit das Nachsenden alter Epochen keine Schleife auslöst. Bleibt eine Serie des Zeitabgleichs ohne Antwort, folgt die nächste frühestens nach 10 s, auch wenn Bit 1 gesetzt ist; sonst löste bei fehlendem Zeitdienst jede Quittung eine Serie aus.
 
 ## 3. POST `e` – Events
 
@@ -114,7 +118,7 @@ Datensatz (Offset relativ zum Datensatz):
 
 Prüfungen: `count` ≥ 1 und `rec_size` = 32 (Schritt 6), `ch` ≤ 7 und `kind` ∈ {1, 2} (Schritt 8). Antwort: `ack_seq` = `first_seq + count − 1`.
 
-Größe: 16 + 32 · `count`. In 512 Byte passen **15** Events (496 Byte); der Plan sieht bis zu 14 je Nachricht vor (464 Byte), das bleibt die Vorgabe für die Firmware. Die Dekoder nehmen bis 15 an (**Festlegung (Vorschlag):** Grenze ist allein die Nutzlastgröße).
+Größe: 16 + 32 · `count`. In 512 Byte passen **15** Events (496 Byte); der Plan sieht bis zu 14 je Nachricht vor (464 Byte), das bleibt die Vorgabe für die Firmware. Die Dekoder nehmen bis 15 an (**Festlegung:** Grenze ist allein die Nutzlastgröße).
 
 ## 4. POST `r` – RMS-Reihe
 
@@ -128,9 +132,11 @@ Größe: 16 + 32 · `count`. In 512 Byte passen **15** Events (496 Byte); der Pl
 | 23 | `ch_mask` | u8 | Bit k = Kanal k enthalten, ≠ 0 |
 | 24 | Werte | u16 × `n` · popcount(`ch_mask`) | mA |
 
-**Festlegung (Vorschlag), Reihenfolge der Werte:** zeitlich geordnet, je Zeitpunkt die enthaltenen Kanäle aufsteigend (`v[i·k + j]` = Zeitpunkt i, j-ter gesetzter Kanal). Zeit des i-ten Zeitpunkts: `t_last_us − (n − 1 − i) · interval_ms · 1000`.
+**Festlegung, Reihenfolge der Werte:** zeitlich geordnet, je Zeitpunkt die enthaltenen Kanäle aufsteigend (`v[i·k + j]` = Zeitpunkt i, j-ter gesetzter Kanal). Zeit des i-ten Zeitpunkts: `t_last_us − (n − 1 − i) · interval_ms · 1000`.
 
 Größe 24 + 2 · `n` · popcount. Standard 30 × 8 Kanäle = 504 Byte. Antwort: `ack_seq` = `seq`.
+
+**Festlegung, mehrere Pakete mit gleicher `seq`:** Ist `op.max_payload` kleiner als die Reihe, teilt die Einheit sie zeitlich aufsteigend in mehrere Pakete mit **derselben** `seq`. Jeder Teil ist für sich ein gültiges Paket mit eigenem `n` und eigenem `t_last_us`; die Zeitpunkte sind dieselben wie in der ganzen Reihe. Bei 146 Byte und 8 Kanälen sind das höchstens 7 Zeitpunkte je Paket, also 5 Pakete je Reihe. Als quittiert gilt der Eintrag im Flash erst nach dem letzten Teil. Einen unbeantworteten Teil wiederholt die Einheit, nach einem Neustart beginnt sie die Reihe von vorn, und nach drei 4.00 verwirft sie die ganze Reihe. Der Pi braucht dafür keinen Sonderfall: eindeutig ist eine Zeile durch Epoche und Zeitpunkt, und eine schon bekannte `seq` ist keine Lücke. Ob von einer Reihe Teile fehlen, zeigt ihm nur die Zeitachse.
 
 ## 5. POST `w` – Rohdatenfenster in Stücken
 
@@ -149,7 +155,7 @@ Größe 24 + 2 · `n` · popcount. Standard 30 × 8 Kanäle = 504 Byte. Antwort:
 
 Prüfungen (Schritt 6): `raw_id` ≠ 0, `ch` ≤ 7, `fmt` = 0, `count` ≥ 1, `offset + count` ≤ `n_samples`. Größe 32 + 3 · `count`, höchstens **160** Abtastwerte je Stück (genau 512 Byte). Ein Fenster mit 960 Werten (40 + 200 ms bei 4 kSPS) braucht 6 Stücke.
 
-**Festlegung (Vorschlag) zur Quittung:** Der Pi speichert nur lückenlos ab Index 0. Ein Stück mit `offset` > bisher empfangen wird nicht gespeichert. Die Antwort trägt immer `next_offset` = Zahl der lückenlos empfangenen Werte. `ack_seq` = `raw_id`, wenn das Fenster vollständig ist, sonst `raw_id − 1`. Die Einheit setzt nach jeder Antwort bei `next_offset` fort; nach einem Neustart (von Einheit oder Pi) beginnt sie mit `offset` 0 und springt mit der ersten Antwort an die richtige Stelle. Stücke, deren `ch`, `n_samples`, `t_first_us` oder `lsb_na` nicht zum schon angelegten Fenster passen, beantwortet der Pi mit 4.00.
+**Festlegung zur Quittung:** Der Pi speichert nur lückenlos ab Index 0. Ein Stück mit `offset` > bisher empfangen wird nicht gespeichert. Die Antwort trägt immer `next_offset` = Zahl der lückenlos empfangenen Werte. `ack_seq` = `raw_id`, wenn das Fenster vollständig ist, sonst `raw_id − 1`. Die Einheit setzt nach jeder Antwort bei `next_offset` fort; nach einem Neustart (von Einheit oder Pi) beginnt sie mit `offset` 0 und springt mit der ersten Antwort an die richtige Stelle. Stücke, deren `ch`, `n_samples`, `t_first_us` oder `lsb_na` nicht zum schon angelegten Fenster passen, beantwortet der Pi mit 4.00.
 
 Die Abtastrate steht nicht im Stück; der Pi nimmt `fdata_mhz` aus dem Status derselben Epoche (Abschnitt 6).
 
@@ -174,7 +180,7 @@ Fester Teil 66 Byte, beim Hello (`kind` = 1) zusätzlich 8 Kanalblöcke zu 10 By
 | 37 | `rssi_dbm` | i8 | Empfangspegel vom Parent, 127 = unbekannt |
 | 38 | `parent_rloc16` | u16 | RLOC16 des Parent |
 | 40 | `cnt_crc` | u16 | CRC-Fehler der ADC-Rahmen |
-| 42 | `cnt_lost_blocks` | u16 | verlorene Blöcke |
+| 42 | `cnt_lost_blocks` | u16 | verlorene Blöcke, auch solche, die nach einer verpassten DRDY-Flanke mitten im Aufnehmen verworfen wurden |
 | 44 | `cnt_chain_restart` | u16 | Neuaufbauten der Erfassungskette |
 | 46 | `cnt_overflow` | u16 | Ringüberläufe |
 | 48 | `cnt_tx_fail` | u16 | Sendefehler |
@@ -200,15 +206,17 @@ Kanalblock (nur bei `kind` = 1, Kanal 0 bis 7 nacheinander):
 
 Die Zähler sind fortlaufend seit Start (u16, laufen über); der Pi bildet Differenzen. Antwort: `ack_seq` = `seq`.
 
-**Festlegungen (Vorschlag):**
+**Festlegungen:**
+- `kind` = 2 heißt: `state` ist ein anderer als in der zuletzt erzeugten Meldung. Die Einheit sendet sie sofort nach dem Wechsel. Ein vom Pi oder mit der Taste angeforderter Status ohne Wechsel trägt `kind` = 0; nach einer Anmeldung oder geänderten Konfiguration geht der Zustand mit dem Hello hinaus.
+- **Wiederholung:** Eine unbeantwortete, mit 5.03 oder mit 4.00 beantwortete Meldung sendet die Einheit unverändert mit derselben `seq` noch einmal, auch über einen Abriss hinweg. Wird inzwischen ein neuer Status angefordert, folgt er nach der Quittung der alten mit neuer Nummer. Nach drei 4.00 verwirft sie die Meldung; der Pi zählt diese Nummer als Lücke, und bei einem Hello läuft der Betrieb trotzdem weiter. Der Pi speichert jede Nummer einmal und quittiert auch die Wiederholung.
 - Reihenfolge und Breite aller Felder wie oben (der Plan zählt die Felder auf, legt aber Offsets und die Reihenfolge der Zähler nicht fest). Die Kanalblöcke stehen genau dann da, wenn `kind` = 1, immer alle 8.
 - `state`: 0 `START`, 1 `INBETRIEBNAHME`, 2 `MESSEN`, 3 `ANALOG_AUS`, 4 `ADC_FEHLER`, 5 `AKKU_LEER`, 6 `LAGER` (Zustände aus Plan 4.9). Unbekannte Werte werden gespeichert, nicht abgewiesen.
-- `reset_reason`: 0 unbekannt, 1 Einschalten, 2 Reset-Pin, 3 Watchdog, 4 Software, 5 Unterspannung, 6 CPU-Fehler (Lockup/Fault), 7 Wecken aus System OFF. Abbildung aus `hwinfo_get_reset_cause()` in der Firmware [prüfen, welche Bits der nRF54LM20A liefert].
+- `reset_reason`: 0 unbekannt, 1 Einschalten, 2 Reset-Pin, 3 Watchdog, 4 Software, 5 Unterspannung, 6 CPU-Fehler (Lockup/Fault), 7 Wecken aus System OFF. 3 gilt auch für den Task-Watchdog, der per Software neu startet; die Firmware erkennt ihn an einer Marke im RAM [prüfen, ob das RAM den Software-Reset übersteht]. Abbildung aus `hwinfo_get_reset_cause()` in der Firmware [prüfen, welche Bits der nRF54LM20A liefert].
 - `fw_ver`: Byte 3 Haupt-, Byte 2 Neben-, Byte 1 Patch-Version, Byte 0 Build (0 = Release); 0x00010200 = 0.1.2.
 
 ## 7. GET `c` – Konfiguration
 
-**Festlegung (Vorschlag):** Anfrage `GET c?u=<unit_id>&v=<cfg_ver>` (der Plan nennt nur `v`; ohne `u` müsste der Pi die Einheit aus der Quelladresse erraten). Antworten: 2.05 mit CBOR-Nutzlast, wenn ein anderer Stand hinterlegt ist; 2.03, wenn `v` schon dem Sollstand entspricht; 4.04, wenn für die Einheit nichts hinterlegt ist; 4.00 ohne gültiges `u`. Der Kopf aus 1.2 wird hier nicht verwendet, `type` = 5 bleibt frei.
+**Festlegung:** Anfrage `GET c?u=<unit_id>&v=<cfg_ver>` (der Plan nennt nur `v`; ohne `u` müsste der Pi die Einheit aus der Quelladresse erraten). Antworten: 2.05 mit CBOR-Nutzlast, wenn ein anderer Stand hinterlegt ist; 2.03, wenn `v` schon dem Sollstand entspricht; 4.04, wenn für die Einheit nichts hinterlegt ist; 4.00 ohne gültiges `u`. Einen Stand, den die Einheit nicht lesen kann oder der ihre Grenzen verletzt, übernimmt sie gar nicht und fragt erst wieder, wenn der Pi einen anderen `cfg_ver` meldet oder sie neu gestartet ist. Der Kopf aus 1.2 wird hier nicht verwendet, `type` = 5 bleibt frei.
 
 ### 7.1 CBOR-Teilmenge
 
@@ -227,7 +235,7 @@ Die Zähler sind fortlaufend seit Start (u16, laufen über); der Pi bildet Diffe
 | 1 | `channels` | Liste von höchstens 8 Abbildungen, Schlüssel unten |
 | 2 | `det` | Abbildung: 0 `w_half` u8 (Fensterlänge W in Halbschritten), 1 `gap_half` u8 (Lücke G), 2 `rest_ma` u16 und 3 `rest_permille` u16 (Ruhekriterium), 4 `max_trans_ms` u16 |
 | 3 | `raw` | Abbildung: 0 `pre_samples` u16, 1 `post_samples` u16, 2 `max_per_hour` u16 |
-| 4 | `op` | Abbildung: 0 `rms_interval_ms` u16, 1 `sync_interval_s` u16, 2 `poll_idle_ms` u32, 3 `poll_active_ms` u16, 4 `bundle_ms` u16, 5 `status_interval_s` u16, 6 `max_payload` u16 (64–512) |
+| 4 | `op` | Abbildung: 0 `rms_interval_ms` u16, 1 `sync_interval_s` u16, 2 `poll_idle_ms` u32, 3 `poll_active_ms` u16, 4 `bundle_ms` u16, 5 `status_interval_s` u16, 6 `max_payload` u16 (146–512; ein Hello ist 146 Byte lang und wird nicht geteilt) |
 
 Kanaleintrag: 0 `ch` (0–7, Pflicht), 1 `enabled` (0/1), 2 `pga` (1–128), 3 `cal_gain` (float32), 4 `cal_offset` (i32, LSB), 5 `thr_abs_ma` u16, 6 `thr_rel_permille` u16 (‰ statt %, damit 3 % ganzzahlig bleibt), 7 `raw_enabled` (0/1).
 
@@ -264,7 +272,7 @@ Antwort (`type` = 2), 36 Byte:
 
 Prüfung: Länge < 2 → `short`, `ver` ≠ 2 → `version`, falscher `type` → `type`, dann genaue Länge (`short`/`length`).
 
-**Festlegungen (Vorschlag):**
+**Festlegungen:**
 - Der Nachtrag hat dasselbe 32-Byte-Format wie die Anfrage; `seq` und `t1_us` werden als 0 gesendet und ignoriert. Auf einen Nachtrag antwortet der Pi nicht.
 - `seq` beginnt je Epoche bei 0 und zählt über alle Serien weiter. `prev_seq` nennt den letzten Austausch, **dessen Antwort ankam**; ging eine Antwort verloren, bleibt der vorige stehen.
 - Die Serien-Zugehörigkeit steht nicht im Paket; `nilm-proc` gruppiert Austausche mit weniger als 5 s Abstand der `t1` zu einer Serie (Serie: 8 × 150 ms, Abstand der Serien ≥ 60 s).
@@ -292,14 +300,36 @@ python3 proto/vectors/gen_vectors.py           # nach einer Formatänderung neu 
 
 Geprüft wird in beide Richtungen: Python dekodiert jeden Vektor und vergleicht mit `fields`, kodiert `fields` und vergleicht mit den Bytes; Fehlervektoren müssen genau den genannten Code liefern. Der C-Test bekommt die Vektoren als Header, den `firmware/sensor/tests/proto/gen_vectors_h.py` beim Bauen aus denselben Dateien erzeugt.
 
-## 10. Festlegungen (Vorschlag), die in den Plan zurückgehen
+## 10. Festlegungen und ihre Umsetzung
 
-1. Strenge Längen in Version 1, `rsv` = 0, unbekannte Flag-Bits erlaubt (1.3).
-2. Nummern beginnen bei 1, 0 kommt nicht vor; Lücke vor der ersten Nummer wird gezählt (1.4).
-3. `cfg_ver` = 0 in der Antwort = keine Konfiguration hinterlegt; Bedingungen für die Flags (Status nach 25 min, Zeitabgleich nach 15 min, je Einheit) (2).
-4. Events: bis 15 je Paket zulässig, Firmware sendet bis 14 (3).
-5. RMS: Werte zeitlich geordnet, Kanäle je Zeitpunkt aufsteigend (4).
-6. Rohdaten: lückenlose Speicherung ab 0, `ack_seq` = `raw_id − 1` solange unvollständig, `next_offset` immer gesetzt, abweichende Metadaten → 4.00 (5).
-7. Status: Offsets und Reihenfolge aller Felder, Kanalblöcke genau bei `kind` = 1; Wertetabellen für `state`, `reset_reason`, `adc_mode`, `fw_ver`; `soc_pct` = 255 und `rssi_dbm` = 127 als „unbekannt“ (6).
-8. Konfiguration: `GET c?u=&v=`, 4.04 ohne Konfiguration, CBOR-Teilmenge, Schlüsseltabelle, Teil-Konfiguration, unbekannte Schlüssel überspringen, `thr_rel` in ‰ (7).
-9. Zeitabgleich: Nachtrag im 32-Byte-Format, `seq` je Epoche ab 0, Serie = Abstand < 5 s, Prüfung der Uhr über `adjtimex` (8).
+Pfade der Einheit relativ zu `firmware/sensor/`, des Pi relativ zu `pi/`. „Vektoren“ sind die Dateien aus Abschnitt 9; sie laufen in `tests/proto` (`test_vectors`) und in `tests/test_proto.py` (`test_vector`). Alle genannten Tests laufen ohne Hardware; was erst am Gerät zu prüfen ist, steht unter der Tabelle.
+
+| Festlegung | Einheit | Pi | geprüft durch |
+|---|---|---|---|
+| Strenge Längen, `rsv` = 0, unbekannte Flag-Bits erlaubt (1.3) | `src/net/nilm_proto.c` | `nilm/proto.py` | Vektoren `*_err_*`; `tests/proto` `test_encode_limits` |
+| Drei 4.00: verwerfen; 5.03: später wiederholen (1.3) | `net_plan.c`, `net.c` `drop_message()` | `ingest.py` `_handle()` | `tests/logic` `test_dropped_after_three_rejects`, `test_rejected_hello_lets_data_pass`, `test_server_busy_waits`; `test_ingest.py` `test_bad_payload_and_locked_database` |
+| Nicht speicherbare Zeiten und `lsb_na`: 4.00 (1.3) | erzeugt keine | `ingest.py`, `timed.py` | `tests/test_ingest.py`, `tests/test_timed.py` |
+| Pause nach 10 unbeantworteten Austauschen (1.3) | `net_plan.c` | – | `tests/logic` `test_timeout_repeats_forever`, `test_attach_ends_pause` |
+| Nummern ab 1, Lücke vor der ersten zählt (1.4) | `src/store/ring.c`, `store.c` | `ingest.py` `_note_seq()` | `tests/store` `test_events_bundle_and_ack`, `test_status_seq_survives_restart`; `test_ingest.py` `test_gap_counted_and_last_seq_still_acked`, `test_gap_detected_across_boot_ids` |
+| `cfg_ver` = 0: nichts hinterlegt; Bedingungen der Flags (2) | `net.c` `check_cfg_ver()`, `post()` | `ingest.py` `_ack()` | `test_ingest.py` `test_ack_flags_and_cfg_ver` |
+| Sperrzeit nach unbeantworteter Serie (2) | `net_plan.c` | – | `tests/logic` `test_requested_sync_respects_lockout`, `test_unanswered_sync_does_not_block_data` |
+| Events: bis 15 je Paket zulässig, die Einheit sendet bis 14 (3) | `net_plan.c` `net_plan_ev_max()` | `proto.py` | Vektor `events_max`; `tests/logic` `test_sizes_and_backoff` |
+| RMS: Werte zeitlich geordnet, Kanäle aufsteigend (4) | `src/store/rms_pack.c` | `proto.py` `Rms.rows()` | Vektoren `rms_*`; `tests/logic` `test_thirty_seconds_make_one_packet`; `test_proto.py` `test_rms_rows_time_axis` |
+| RMS-Reihe in mehreren Paketen mit gleicher `seq` (4) | `net_plan.c` `net_plan_rms_part()`, `net.c` `send_rms()` | kein Sonderfall, `ingest.py` `rms()` | `tests/logic` `test_rms_parts`; `tests/test_ingest.py`, `tests/test_e2e.py` |
+| Rohdaten: lückenlos ab 0, `next_offset`, abweichende Metadaten → 4.00 (5) | `net.c` `send_raw()` | `ingest.py` `raw()` | `test_ingest.py` `test_raw_window_in_chunks_with_resume`, `test_raw_chunk_with_other_metadata_is_refused` |
+| Status: Felder, Kanalblöcke bei `kind` = 1 (6) | `src/net/status.c`, `nilm_proto.c` | `ingest.py` `status()` | Vektoren `status_*`; `test_ingest.py` `test_hello_fills_boot_and_calibration` |
+| `kind` = 2 und Wiederholung mit gleicher Nummer (6) | `net.c` `send_status()` | `ingest.py` `status()` | Einheit: kein Modultest, siehe unten |
+| `reset_reason`, auch Task-Watchdog (6) | `src/diag/reset_reason.c`, `diag.c` | speichert den Wert | `tests/logic` `test_codes_match_format`, `test_task_watchdog_mark` |
+| `GET c?u=&v=`, 2.03, 4.04 (7) | `net.c` `fetch_config()` | `ingest.py` `config()` | `test_ingest.py` `test_config_responses` |
+| CBOR-Teilmenge, unbekannte Schlüssel überspringen (7.1) | `src/net/nilm_proto_cfg.c` | `proto.py` | Vektoren `config_*` |
+| Teil-Konfiguration, ganz oder gar nicht übernehmen (7) | `src/cfg/cfg.c`, `cfg_core.c` | `proto.py` | `tests/cfg` `test_partial_remote_config_survives_restart`, `test_invalid_config_changes_nothing`; `test_proto.py` `test_config_partial_leaves_unset_fields_none` |
+| `max_payload` 146 bis 512 (7.2) | `cfg_core.c`, `nilm_proto_cfg.c` | `proto.py` | `tests/cfg` `test_check_ranges`, `tests/proto` `test_encode_limits` |
+| Zeitabgleich: Nachtrag, `seq` je Epoche ab 0 (8) | `src/tsync/tsync.c` | `timed.py` | Vektoren `sync_*`; `tests/logic` `test_series_carries_previous_t4`, `test_foreign_stale_and_duplicate_answers`; `test_timed.py` `test_answer_uses_kernel_receive_time_and_writes_afterwards` |
+| Serie = Abstand unter 5 s (8) | – | `proc.py` | `tests/test_proc.py` |
+| Antwort nur bei synchroner Uhr (8) | wartet die Sperrzeit ab | `timed.py` `kernel_clock_synchronised()` | `test_timed.py` `test_no_answer_while_clock_unsynchronised` |
+
+Offen, nur mit Hardware zu prüfen:
+
+- Ablauf in `net.c` mit echtem Funk: Wiederholung des Status über einen Abriss, `kind` = 2 beim Zustandswechsel, letzter Status vor dem Abschalten, geteilte RMS-Reihe bei `max_payload` = 200, Zeitabgleich nach Parent-Wechsel.
+- Welche Reset-Bits der nRF54LM20A liefert und ob die Watchdog-Marke im RAM den Software-Reset übersteht (6).
+- `adjtimex` mit chrony auf dem Pi (8).

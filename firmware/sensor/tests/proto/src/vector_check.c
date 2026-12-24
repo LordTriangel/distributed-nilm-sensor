@@ -179,6 +179,8 @@ const char *extra_checks(void)
 {
 	static struct nilm_raw raw;
 	static struct nilm_events ev;
+	static struct nilm_cfg cfg;
+	uint8_t small[] = {0xA2, 0x00, 0x01, 0x04, 0xA1, 0x06, 0x18, NILM_HELLO_LEN - 1};
 	const struct nilm_ack ack = {.ack_seq = 1, .has_next_offset = true, .next_offset = 3};
 
 	if (nilm_ack_encode(&ack, buf, 9) != NILM_PROTO_E_NOSPC) {
@@ -203,6 +205,15 @@ const char *extra_checks(void)
 	ev.count = NILM_EV_MAX;
 	if (nilm_events_encode(&ev, buf, NILM_MAX_PAYLOAD) != 16 + 32 * NILM_EV_MAX) {
 		return "Events: volles Paket nicht kodiert";
+	}
+	/* {0: 1, 4: {6: max_payload}}: das Hello mit 146 Byte muss immer hineinpassen */
+	if (nilm_cfg_decode(small, sizeof(small), &cfg) != NILM_PROTO_E_RANGE) {
+		return "Konfiguration: max_payload 145 nicht abgewiesen";
+	}
+	small[sizeof(small) - 1] = NILM_HELLO_LEN;
+	if (nilm_cfg_decode(small, sizeof(small), &cfg) != NILM_PROTO_OK ||
+	    cfg.op.max_payload != NILM_HELLO_LEN) {
+		return "Konfiguration: max_payload 146 nicht angenommen";
 	}
 	return NULL;
 }

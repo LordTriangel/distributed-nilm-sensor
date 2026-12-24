@@ -48,6 +48,7 @@ static K_MUTEX_DEFINE(ctl_lock);     /* ordnet Start, Stopp und Registerzugriffe
 
 static struct adc_dev adc;
 static struct adc_offset start_offset;
+static atomic_t start_count; /* erfolgreiche acq_start(), gehört zu start_offset */
 static struct acq_stats stats;
 static atomic_t stop_req;
 static atomic_t recover_cnt; /* Neuaufbauten seit dem letzten brauchbaren Block */
@@ -62,6 +63,11 @@ struct adc_dev *acq_adc(void)
 const struct adc_offset *acq_start_offset(void)
 {
 	return &start_offset;
+}
+
+uint32_t acq_start_count(void)
+{
+	return (uint32_t)atomic_get(&start_count);
 }
 
 /**
@@ -250,6 +256,7 @@ int acq_start(void)
 	if (!err) {
 		LOG_INF("ADC ID 0x%04x, MODE 0x%04x, CLOCK 0x%04x, DRDY %u ns, %u Rahmen/Block",
 			adc.id, adc.mode, adc.clock, adc.drdy_period_ns, ADC_N_BLOCK);
+		(void)atomic_inc(&start_count); /* start_offset ist fertig, noch kein Block da */
 		go();
 	} else if (err == -ENODEV) {
 		adc_clock_off(&adc);
@@ -263,6 +270,22 @@ int acq_start(void)
 	} else {
 		pwr_report_analog(err ? PWR_ANALOG_FAULT : PWR_ANALOG_OK);
 	}
+	return err;
+}
+
+int acq_restart(void)
+{
+	int err = -ECANCELED;
+
+	/*
+	 * Prüfen und Starten unter einer Sperre (rekursiv): Sonst könnte pwr den Analogteil
+	 * dazwischen abschalten, und dieser Start machte ihn wieder an.
+	 */
+	k_mutex_lock(&ctl_lock, K_FOREVER);
+	if (running) {
+		err = acq_start();
+	}
+	k_mutex_unlock(&ctl_lock);
 	return err;
 }
 
@@ -310,7 +333,7 @@ int acq_recover(void)
 		return -ENODEV;
 	}
 	stats.restarts++;
-	return acq_start();
+	return acq_restart();
 }
 
 int acq_block_get(struct acq_block *blk, k_timeout_t timeout)

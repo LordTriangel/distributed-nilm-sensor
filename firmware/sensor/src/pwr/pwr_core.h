@@ -34,6 +34,7 @@ enum pwr_analog {
 #define PWR_BATT_LOW_MV    3050u /**< darunter AKKU_LEER, in mV */
 #define PWR_BATT_OK_MV     3300u /**< erst darüber endet AKKU_LEER wieder, in mV */
 #define PWR_LTC_CUTOFF_MV  2800u /**< JP13 = 0: LTC3331 trennt bei 2,70 V */
+#define PWR_VBAT_SMOOTH    4u    /**< Glättung über etwa 4 Messungen, siehe pwr_vbat_smooth() */
 #define PWR_SOC_UNKNOWN    255u  /**< Ladestand nicht bestimmbar */
 
 /** Eingänge der Zustandslogik. */
@@ -46,6 +47,19 @@ struct pwr_in {
 };
 
 /**
+ * @brief Akkuspannung gleitend mitteln: m += (x - m) / PWR_VBAT_SMOOTH.
+ *
+ * Ein einzelner Ausreißer löst so kein AKKU_LEER aus.
+ *
+ * @param[in,out] acc PWR_VBAT_SMOOTH-facher Mittelwert, 0 = noch leer
+ * @param[in] mv neuer Messwert in mV, 0 = nicht lesbar (leert den Mittelwert)
+ * @param[in] restart true = nur der neue Wert zählt: nach einem Spannungssprung (USB) und in
+ *     AKKU_LEER, wo zwischen zwei Messungen 30 min liegen
+ * @return geglättete Spannung in mV, 0 = nicht lesbar
+ */
+uint16_t pwr_vbat_smooth(uint32_t *acc, uint16_t mv, bool restart);
+
+/**
  * @brief Nächsten Betriebszustand aus den Eingängen bestimmen (Plan 4.9).
  *
  * @param[in] cur aktueller Zustand
@@ -55,12 +69,16 @@ struct pwr_in {
 enum pwr_state pwr_next_state(enum pwr_state cur, const struct pwr_in *in);
 
 /**
- * @brief Flags pwr_flags der Statusmeldung bilden.
+ * @brief Flags pwr_flags der Statusmeldung bilden (FORMAT.md 6).
  *
+ * In AKKU_LEER und LAGER ist der Analogteil absichtlich aus; dann steht keines der Flags, die einen
+ * Fehler des Analogteils melden.
+ *
+ * @param[in] st Betriebszustand
  * @param[in] in Akku, USB, Analogteil
  * @return ODER der NILM_PWR_*
  */
-uint8_t pwr_status_flags(const struct pwr_in *in);
+uint8_t pwr_status_flags(enum pwr_state st, const struct pwr_in *in);
 
 /**
  * @brief Ladestand aus der Akkuspannung schätzen [Schätzung, siehe Tabelle ocv].

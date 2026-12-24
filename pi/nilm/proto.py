@@ -537,7 +537,7 @@ class CfgOp:
     poll_active_ms: int | None = None  # Poll-Periode bei Übertragungen in ms
     bundle_ms: int | None = None  # Wartezeit zum Bündeln von Events in ms
     status_interval_s: int | None = None  # Abstand der Statusmeldungen in s
-    max_payload: int | None = None  # größte Nutzlast der Einheit in Byte, 64 bis 512
+    max_payload: int | None = None  # größte Nutzlast der Einheit in Byte, 146 bis 512
 
 
 @dataclass
@@ -561,7 +561,7 @@ _CFG_RULES: dict[type, list[Any]] = {
     CfgChannel: [(0, N_CH - 1), _BOOL, (1, 128), "f32", (-(1 << 31), (1 << 31) - 1), _U16, _U16, _BOOL],
     CfgDet: [_U8, _U8, _U16, _U16, _U16],
     CfgRaw: [_U16, _U16, _U16],
-    CfgOp: [_U16, _U16, _U32, _U16, _U16, _U16, (64, MAX_PAYLOAD)],
+    CfgOp: [_U16, _U16, _U32, _U16, _U16, _U16, (HELLO_LEN, MAX_PAYLOAD)],  # darunter passt kein Hello
 }
 # Schlüssel der obersten Ebene (FORMAT.md 7.2)
 _CFG_TOP = {0: "cfg_ver", 1: "channels", 2: "det", 3: "raw", 4: "op"}
@@ -749,11 +749,17 @@ def encode_config(cfg: Config) -> bytes:
 def config_from_dict(d: dict[str, Any]) -> Config:
     """Baut eine ``Config`` aus einem dict, z. B. aus der JSON-Datei von ``nilm config push``.
 
+    ``cal_gain`` darf eine Ganzzahl sein: JSON unterscheidet 1 und 1.0 nicht, die Übertragung schon.
+
     Raises:
         KeyError: ``cfg_ver`` fehlt.
         TypeError: unbekannter Feldname oder Kanal ohne ``ch``.
     """
-    return Config(cfg_ver=d["cfg_ver"], channels=[CfgChannel(**c) for c in d.get("channels", [])],
+    channels = [CfgChannel(**c) for c in d.get("channels", [])]
+    for ch in channels:
+        if type(ch.cal_gain) is int:  # nicht isinstance: true ist in Python auch eine Ganzzahl
+            ch.cal_gain = float(ch.cal_gain)
+    return Config(cfg_ver=d["cfg_ver"], channels=channels,
                   det=CfgDet(**d.get("det", {})), raw=CfgRaw(**d.get("raw", {})), op=CfgOp(**d.get("op", {})))
 
 

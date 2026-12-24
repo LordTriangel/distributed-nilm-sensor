@@ -37,6 +37,7 @@ target_sources(app PRIVATE
 	src/det/det.c
 	src/det/det_core.c
 	src/diag/diag.c
+	src/diag/reset_reason.c
 	src/net/nilm_proto.c
 	src/net/nilm_proto_cfg.c
 	src/pwr/pwr.c
@@ -62,6 +63,7 @@ target_sources_ifdef(CONFIG_NILM_LAB app PRIVATE
 	src/adc/adc_shell.c
 	src/acq/acq_shell.c
 	src/diag/cap.c
+	src/diag/cap_core.c
 	src/diag/shell.c
 	${FW_LIB}/capout/capout.c
 )

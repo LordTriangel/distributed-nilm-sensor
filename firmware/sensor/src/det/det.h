@@ -23,6 +23,17 @@
  */
 void det_start(void);
 
+/**
+ * @brief Nach dem Anhalten der Erfassung warten, bis det alles an rec übergeben hat.
+ *
+ * det bemerkt den Stillstand nach gut 1 s ohne Block. Es schließt dann offene Übergänge ab und gibt
+ * die letzten Events weiter; erst danach lohnt sich rec_sync().
+ *
+ * @param[in] timeout höchste Wartezeit, mehr als 1 s
+ * @return 0 oder -EAGAIN, wenn det noch Blöcke verarbeitet
+ */
+int det_idle_wait(k_timeout_t timeout);
+
 /** Stand der Erkennung für Status, Log und Shell. */
 struct det_info {
 	struct det_stats core; /**< Zähler des Rechenkerns */

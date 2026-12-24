@@ -178,7 +178,7 @@ static const struct fdesc op_fields[] = {
 	U16(struct nilm_cfg_op, poll_active_ms),
 	U16(struct nilm_cfg_op, bundle_ms),
 	U16(struct nilm_cfg_op, status_interval_s),
-	RNG(struct nilm_cfg_op, max_payload, F_U16, 64, NILM_MAX_PAYLOAD),
+	RNG(struct nilm_cfg_op, max_payload, F_U16, NILM_HELLO_LEN, NILM_MAX_PAYLOAD),
 };
 
 #define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))

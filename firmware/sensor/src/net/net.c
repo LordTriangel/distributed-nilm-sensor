@@ -53,7 +53,14 @@ static K_SEM_DEFINE(resp_sem, 0, 1);
 static K_SEM_DEFINE(radio_off_sem, 0, 1);
 
 /* Zustand und Aufträge zwischen den Threads; attached setzt nur der Rückruf on_state() */
-static atomic_t attached, radio_on, provisioned, req_status, req_sync;
+static atomic_t attached, radio_on, provisioned, req_sync;
+/*
+ * Statusanforderungen als Nummern statt als Merker: So bleibt eine Anforderung gültig, die
+ * während eines noch offenen, älteren Status kommt, und net_radio() erkennt die Quittung genau
+ * der Meldung, die es verlangt hat.
+ */
+static atomic_t status_req;  /* zuletzt vergebene Anforderung */
+static atomic_t status_done; /* letzte Anforderung, deren Meldung quittiert ist */
 static atomic_t gen; /* Nummer des laufenden Austauschs */
 
 /* ab hier nur im net-Thread (nach net_start()) */
@@ -84,7 +91,26 @@ const char *net_state_str(enum net_state s)
 /* ------------------------------------------------------------ OpenThread */
 
 /**
- * @brief Rückruf von OpenThread: Anmeldung am Netz oder Abriss festhalten.
+ * @brief Nach einem Wechsel des Parent einen Zeitabgleich anfordern (Plan 8.4).
+ *
+ * Mit dem Parent ändern sich Hop-Zahl und Laufzeit zum Pi. Ein Wechsel ohne Abriss führt nicht
+ * über GETRENNT, sonst käme der nächste Abgleich erst zum regulären Termin. Nur im Rückruf
+ * on_state() aufrufen, also mit der OpenThread-Sperre.
+ */
+static void check_parent(void)
+{
+	static uint16_t last = 0xFFFE;
+	otRouterInfo parent;
+
+	if (otThreadGetParentInfo(ot, &parent) == OT_ERROR_NONE && parent.mRloc16 != last) {
+		last = parent.mRloc16;
+		atomic_set(&req_sync, 1);
+		k_sem_give(&wake);
+	}
+}
+
+/**
+ * @brief Rückruf von OpenThread: Anmeldung am Netz, Abriss oder neuen Parent festhalten.
  *
  * @param[in] flags was sich geändert hat, OT_CHANGED_*
  * @param[in] ctx unbenutzt
@@ -95,7 +121,9 @@ static void on_state(otChangedFlags flags, void *ctx)
 	bool up;
 
 	ARG_UNUSED(ctx);
-	if ((flags & (OT_CHANGED_THREAD_ROLE | OT_CHANGED_ACTIVE_DATASET)) == 0u) {
+	/* die RLOC16 eines Kindes enthält die Router-ID des Parent, wechselt also mit ihm */
+	if ((flags & (OT_CHANGED_THREAD_ROLE | OT_CHANGED_ACTIVE_DATASET |
+		      OT_CHANGED_THREAD_RLOC_ADDED)) == 0u) {
 		return;
 	}
 	role = otThreadGetDeviceRole(ot);
@@ -106,6 +134,9 @@ static void on_state(otChangedFlags flags, void *ctx)
 			st.detaches++;
 		}
 		k_sem_give(&wake);
+	}
+	if (up) {
+		check_parent();
 	}
 }
 
@@ -354,8 +385,15 @@ static enum net_result post(const char *path, const uint8_t *payload, int len, s
 /* ------------------------------------------------------------ Datenarten */
 static uint8_t tx[NILM_MAX_PAYLOAD];
 static uint32_t cur_seq;         /* letzte Nummer der Nachricht in Arbeit */
+static struct nilm_status status; /* zuletzt erzeugte Statusmeldung */
+static bool status_open;         /* sie ist noch nicht quittiert und nicht verworfen */
+static atomic_val_t status_no;   /* Anforderung (status_req), die sie erfüllt */
+static uint32_t hello_cfg;       /* cfg_gen(), dessen Werte das letzte Hello trägt */
+static uint32_t rms_seq;         /* RMS-Reihe in Arbeit */
+static uint8_t rms_first;        /* ihr erster noch nicht quittierter Zeitpunkt */
 static uint32_t raw_id;          /* Fenster in Arbeit */
 static uint16_t raw_offset;
+static uint16_t cfg_ver_wanted;  /* Stand, den der Pi zuletzt angekündigt hat */
 static uint16_t cfg_ver_refused; /* Stand, den diese Firmware nicht annehmen kann */
 
 /**
@@ -366,36 +404,67 @@ static uint16_t cfg_ver_refused; /* Stand, den diese Firmware nicht annehmen kan
 static void check_cfg_ver(const struct nilm_ack *ack)
 {
 	if (ack->cfg_ver != 0u && ack->cfg_ver != cfg.cfg_ver && ack->cfg_ver != cfg_ver_refused) {
+		cfg_ver_wanted = ack->cfg_ver;
 		plan.want_config = true;
 	}
 }
 
 /**
- * @brief Statusmeldung senden.
+ * @brief Statusmeldung in status senden, neu erzeugt oder als Wiederholung.
  *
- * Eine unbeantwortete Meldung wird unverändert wiederholt.
+ * Sie bleibt offen, bis der Pi sie quittiert oder drop_message() sie verwirft.
  *
- * @param[in] kind NILM_ST_REGULAR oder NILM_ST_HELLO
  * @return Ergebnis des Austauschs
  */
-static enum net_result send_status(uint8_t kind)
+static enum net_result post_status(void)
 {
-	static struct nilm_status m;
-	static bool open; /* m ist noch unbeantwortet */
 	struct nilm_ack ack;
-	enum net_result r;
+	enum net_result r = post("s", tx, nilm_status_encode(&status, tx, sizeof(tx)), &ack);
 
-	/* unverändert wiederholen, sonst zählt der Pi die alte Nummer als Lücke */
-	if (!open || m.kind != kind) {
-		status_fill(&m, kind);
-	}
-	r = post("s", tx, nilm_status_encode(&m, tx, sizeof(tx)), &ack);
-	open = r == NET_NO_ANSWER || r == NET_LATER;
 	if (r == NET_OK) {
-		plan.want_status = false; /* die Anforderung ist mit dieser Meldung erfüllt */
+		status_open = false;
+		atomic_set(&status_done, status_no);
 		check_cfg_ver(&ack);
 	}
 	return r;
+}
+
+/**
+ * @brief Statusmeldung senden.
+ *
+ * Eine noch offene Meldung geht zuerst unverändert mit ihrer Nummer hinaus, sonst zählte der Pi
+ * diese als Lücke. Was inzwischen neu angefordert wurde, holt connected_step() danach nach.
+ *
+ * @param[in] hello true = Hello, sonst regelmäßig oder Zustandswechsel
+ * @return Ergebnis des Austauschs
+ */
+static enum net_result send_status(bool hello)
+{
+	enum net_result r;
+	uint8_t before;
+
+	/* Rest von vor einem Abriss; wird er abgelehnt, soll er das Hello nicht aufhalten */
+	if (status_open && hello && status.kind != NILM_ST_HELLO) {
+		r = post_status();
+		if (r == NET_NO_ANSWER || r == NET_LATER) {
+			return r;
+		}
+		status_open = false;
+	}
+	if (!status_open) {
+		/* beides vor dem Füllen lesen: was danach kommt, braucht eine neue Meldung */
+		status_no = atomic_get(&status_req);
+		if (hello) {
+			hello_cfg = cfg_gen();
+		}
+		before = status.state;
+		status_fill(&status, hello ? NILM_ST_HELLO : NILM_ST_REGULAR);
+		if (!hello && status.state != before) {
+			status.kind = NILM_ST_CHANGE;
+		}
+		status_open = true;
+	}
+	return post_status();
 }
 
 /**
@@ -430,7 +499,7 @@ static enum net_result send_events(void)
 	enum net_result r;
 
 	if (store_events_peek(&m, net_plan_ev_max(cfg.op.max_payload)) != 0) {
-		return store_pending(STORE_EV) ? NET_LATER : NET_OK;
+		return store_pending(STORE_EV) ? NET_UNREADABLE : NET_OK;
 	}
 	m.unit_id = cfg.unit.unit_id;
 	cur_seq = m.first_seq + m.count - 1u;
@@ -439,23 +508,40 @@ static enum net_result send_events(void)
 }
 
 /**
- * @brief Nächste Reihe von Effektivwerten senden.
+ * @brief Nächste Reihe von Effektivwerten oder den nächsten Teil davon senden.
+ *
+ * Bei kleinem max_payload passt ein Eintrag nicht in ein Paket. Er geht dann in mehreren mit
+ * derselben Nummer hinaus und gilt erst nach dem letzten als quittiert. Wie weit er ist, steht nur
+ * im RAM: nach einem Neustart beginnt er von vorn, doppelte Zeitpunkte verwirft der Pi.
  *
  * @return Ergebnis; NET_OK auch, wenn nichts wartet
  */
 static enum net_result send_rms(void)
 {
-	static struct nilm_rms m;
+	static struct nilm_rms m, part;
 	struct nilm_ack ack;
 	enum net_result r;
 
 	if (store_rms_peek(&m) != 0) {
-		return store_pending(STORE_RMS) ? NET_LATER : NET_OK;
+		return store_pending(STORE_RMS) ? NET_UNREADABLE : NET_OK;
 	}
 	m.unit_id = cfg.unit.unit_id;
 	cur_seq = m.seq;
-	r = post("r", tx, nilm_rms_encode(&m, tx, sizeof(tx)), &ack);
-	return r == NET_OK ? settle(STORE_RMS, &ack) : r;
+	if (m.seq != rms_seq || rms_first >= m.n) {
+		rms_seq = m.seq;
+		rms_first = 0;
+	}
+	net_plan_rms_part(&m, rms_first, net_plan_rms_max(cfg.op.max_payload, m.ch_mask), &part);
+	r = post("r", tx, nilm_rms_encode(&part, tx, sizeof(tx)), &ack);
+	if (r != NET_OK) {
+		return r;
+	}
+	if (ack.ack_seq == cur_seq && rms_first + part.n < m.n) {
+		rms_first += part.n;
+		check_cfg_ver(&ack);
+		return NET_OK;
+	}
+	return settle(STORE_RMS, &ack);
 }
 
 /**
@@ -473,7 +559,7 @@ static enum net_result send_raw(void)
 	enum net_result r;
 
 	if (store_raw_peek(&w) != 0) {
-		return store_pending(STORE_RAW) ? NET_LATER : NET_OK;
+		return store_pending(STORE_RAW) ? NET_UNREADABLE : NET_OK;
 	}
 	if (w.raw_id != raw_id) {
 		raw_id = w.raw_id;
@@ -487,7 +573,7 @@ static enum net_result send_raw(void)
 		.count = MIN(net_plan_raw_max(cfg.op.max_payload), w.n_samples - raw_offset),
 	};
 	if (store_raw_read(raw_id, raw_offset, m.count, m.samples) != 0) {
-		return NET_LATER;
+		return NET_UNREADABLE;
 	}
 	r = post("w", tx, nilm_raw_encode(&m, tx, sizeof(tx)), &ack);
 	if (r != NET_OK) {
@@ -509,7 +595,8 @@ static enum net_result send_raw(void)
 /**
  * @brief Konfiguration vom Pi holen und übernehmen.
  *
- * Eine ungültige wird vermerkt und nicht noch einmal geholt.
+ * Eine unlesbare oder ungültige wird vermerkt und nicht noch einmal geholt, sonst stieße jede
+ * Quittung den Abruf wieder an. Erst ein neuer Stand auf dem Pi oder ein Neustart hebt das auf.
  *
  * @return Ergebnis des Austauschs
  */
@@ -531,16 +618,20 @@ static enum net_result fetch_config(void)
 	}
 	err = nilm_cfg_decode(resp.buf, resp.len, &m);
 	if (err != NILM_PROTO_OK) {
-		LOG_ERR("Konfiguration unlesbar (%d)", err);
-		return NET_REJECTED;
+		LOG_ERR("Konfiguration %u unlesbar (%d)", cfg_ver_wanted, err);
+		cfg_ver_refused = cfg_ver_wanted;
+		return NET_OK;
 	}
 	err = cfg_apply_remote(&m, &why);
 	if (err == -EINVAL) {
 		LOG_ERR("Konfiguration %u abgelehnt: %s", m.cfg_ver, why);
-		cfg_ver_refused = m.cfg_ver;
-		return NET_OK;
+		cfg_ver_refused = cfg_ver_wanted;
+	} else if (err) {
+		LOG_ERR("Konfiguration %u nicht gespeichert (%d), gilt nur bis zum Neustart",
+			m.cfg_ver, err);
+	} else {
+		LOG_INF("Konfiguration %u übernommen", m.cfg_ver);
 	}
-	LOG_INF("Konfiguration %u übernommen", m.cfg_ver);
 	return NET_OK;
 }
 
@@ -602,10 +693,7 @@ static enum net_result sync_series(void)
 /* ------------------------------------------------------------ Ablauf */
 
 /**
- * @brief Geänderte Konfiguration übernehmen.
- *
- * Im Betrieb folgt ein neues Hello: Kalibrierwerte stehen nur dort, und der Pi braucht sie zu den
- * neuen Daten.
+ * @brief Geänderte Konfiguration übernehmen. Das neue Hello dazu löst connected_step() aus.
  */
 static void reload_cfg(void)
 {
@@ -618,10 +706,6 @@ static void reload_cfg(void)
 		.bundle_ms = cfg.op.bundle_ms, .sync_ms = cfg.op.sync_interval_s * 1000u,
 		.status_ms = cfg.op.status_interval_s * 1000u, .max_payload = cfg.op.max_payload,
 	};
-	if (st.state == NET_ST_RUN) {
-		/* Kalibrierwerte stehen nur im Hello; der Pi braucht sie zu den neuen Daten */
-		st.state = NET_ST_HELLO;
-	}
 }
 
 /**
@@ -674,7 +758,14 @@ static void detached_loop(void)
 
 	st.state = NET_ST_DETACHED;
 	while (!atomic_get(&attached) && atomic_get(&radio_on)) {
-		wait_wake(net_plan_backoff_ms(attempt));
+		int64_t end = k_uptime_get() + net_plan_backoff_ms(attempt);
+		int64_t left = end - k_uptime_get();
+
+		/* net_kick() weckt mit jedem neuen Eintrag, das darf den Abstand nicht verkürzen */
+		while (left > 0 && !atomic_get(&attached) && atomic_get(&radio_on)) {
+			wait_wake((uint32_t)left);
+			left = end - k_uptime_get();
+		}
 		if (!atomic_get(&attached) && atomic_get(&radio_on)) {
 			attempt++;
 			openthread_mutex_lock();
@@ -693,8 +784,10 @@ static void detached_loop(void)
 static enum net_result run_action(enum net_action a)
 {
 	switch (a) {
+	case NET_HELLO:
+		return send_status(true);
 	case NET_STATUS:
-		return send_status(NILM_ST_REGULAR);
+		return send_status(false);
 	case NET_CONFIG:
 		return fetch_config();
 	case NET_EVENTS:
@@ -716,6 +809,11 @@ static enum net_result run_action(enum net_action a)
 static void drop_message(enum net_action a)
 {
 	st.tx_dropped++;
+	if (a == NET_HELLO || a == NET_STATUS) {
+		LOG_ERR("Status %u dreimal abgelehnt, verworfen", status.seq);
+		status_open = false; /* der nächste bekommt eine neue Nummer */
+		return;
+	}
 	LOG_ERR("Nachricht (Art %d, bis Nummer %u) dreimal abgelehnt, verworfen", a, cur_seq);
 	if (a == NET_EVENTS) {
 		store_ack(STORE_EV, cur_seq);
@@ -737,32 +835,24 @@ static void connected_step(void)
 	uint32_t wait_ms;
 
 	reload_cfg();
-	switch (st.state) {
-	case NET_ST_DETACHED:
+	if (st.state == NET_ST_DETACHED) {
+		net_plan_attached(&plan);
 		st.state = NET_ST_HELLO;
-		__fallthrough;
-	case NET_ST_HELLO:
-		r = send_status(NILM_ST_HELLO);
-		if (r == NET_OK) {
-			LOG_INF("bei der Zentrale angemeldet");
-			st.state = NET_ST_TIME;
-			(void)net_plan_done(&plan, &pcfg, NET_STATUS, NET_OK, k_uptime_get());
-		} else if (r != NET_NO_ANSWER) {
-			poll_period(cfg.op.poll_idle_ms);
-			wait_wake(NET_LATER_MS);
-		}
-		return;
-	case NET_ST_TIME:
+	} else if (hello_cfg != cfg_seen) {
+		/* Kalibrierwerte stehen nur im Hello; der Pi braucht sie zu den neuen Daten */
+		st.state = NET_ST_HELLO;
+	}
+	if (st.state == NET_ST_TIME) {
 		/* auch ohne Antwort weiter: die Daten warten nicht auf die Uhr */
+		atomic_clear(&req_sync); /* die Anmeldung zählt schon als neuer Parent */
 		r = sync_series();
 		(void)net_plan_done(&plan, &pcfg, NET_SYNC, r, k_uptime_get());
 		st.state = NET_ST_RUN;
 		return;
-	default:
-		break;
 	}
 
-	if (atomic_clear(&req_status)) {
+	plan.want_hello = st.state == NET_ST_HELLO;
+	if (atomic_get(&status_req) != status_no) {
 		plan.want_status = true;
 		plan.want_send = true;
 	}
@@ -781,6 +871,13 @@ static void connected_step(void)
 	r = run_action(a);
 	if (net_plan_done(&plan, &pcfg, a, r, k_uptime_get())) {
 		drop_message(a);
+	}
+	if (a == NET_HELLO && !plan.want_hello) {
+		/* auch nach drei Ablehnungen: die Messdaten sollen nicht am Hello hängen */
+		if (r == NET_OK) {
+			LOG_INF("bei der Zentrale angemeldet");
+		}
+		st.state = NET_ST_TIME;
 	}
 }
 
@@ -880,10 +977,10 @@ void net_kick(void)
 
 void net_send_now(bool with_sync)
 {
-	atomic_set(&req_status, 1);
 	if (with_sync) {
 		atomic_set(&req_sync, 1);
 	}
+	(void)atomic_inc(&status_req);
 	k_sem_give(&wake);
 }
 
@@ -895,12 +992,15 @@ void net_radio(bool on, uint32_t timeout_ms)
 		return;
 	}
 	if (st.state == NET_ST_RUN) {
-		/* auf die nächste Quittung warten, höchstens timeout_ms */
-		uint32_t ok = st.tx_ok;
+		/*
+		 * Auf die Quittung genau dieser Meldung warten: Eine zu Events oder zu einem
+		 * älteren Status hieße nicht, dass der Pi den letzten Zustand kennt.
+		 */
+		atomic_val_t no = atomic_inc(&status_req) + 1;
 		int64_t end = k_uptime_get() + timeout_ms;
 
-		net_send_now(false);
-		while (st.tx_ok == ok && k_uptime_get() < end) {
+		k_sem_give(&wake);
+		while ((int32_t)(atomic_get(&status_done) - no) < 0 && k_uptime_get() < end) {
 			k_msleep(100);
 		}
 	}
