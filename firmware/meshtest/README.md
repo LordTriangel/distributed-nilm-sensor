@@ -6,7 +6,7 @@ Bisherige Ergebnisse: Mesh-Test vom 16.11.2026 in [UMSETZUNGSSTAND.md](../../doc
 
 ## Bauen
 
-Aus `C:\nilm` in der Toolchain-Shell ([Einrichtung](../README.md#einmalige-einrichtung-windows)):
+Aus `C:\nilm` in der Toolchain-Shell ([Einrichtung](../README.md#einmalige-einrichtung-windows)). Die Aufrufe sind aus Boardnamen und Dateien abgeleitet [prüfen]:
 
 ```
 # Sensoreinheit bzw. XIAO, Kennung 1
