@@ -2,7 +2,8 @@
  * Schreiber zwischen det und store: nimmt Events, 1-s-Werte und
  * Rohdatenfenster entgegen und legt sie in einem eigenen Thread in den
  * Flash. Löschen und Schreiben dauern bis zu einigen 100 ms; so lange darf
- * die Erkennung nicht warten (ein Block kommt alle 20 ms).
+ * die Erkennung nicht warten (ein Block kommt alle 20 ms). Der Thread läuft
+ * unterbrechbar mit Priorität 3, also hinter det und vor net.
  *
  * SPDX-License-Identifier: MIT
  */

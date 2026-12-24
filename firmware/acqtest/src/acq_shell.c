@@ -32,6 +32,7 @@
 #include "chain.h"
 #include "hal_bus.h"
 
+/* Einstellungen für den nächsten Lauf */
 static struct chain_cfg cfg = {
 	.cs = CHAIN_CS1,
 	.errata = true,
@@ -41,9 +42,15 @@ static struct chain_cfg cfg = {
 	.rxdelay = CHAIN_RXDELAY_RESET,
 };
 
-static bool have_result;
+static bool have_result; /* acq run lief mindestens einmal bis chain_run() */
 static struct chain_cfg run_cfg; /* Einstellungen des letzten Laufs (acq info) */
 
+/**
+ * @brief Zeile "ACQ CFG" ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] c Einstellungen
+ */
 static void print_cfg_of(const struct shell *sh, const struct chain_cfg *c)
 {
 	shell_print(sh, "ACQ CFG cs=%u errata=%s anchor=a%u sclk=%u mode=%s rxdelay=%u "
@@ -53,11 +60,24 @@ static void print_cfg_of(const struct shell *sh, const struct chain_cfg *c)
 		    ADC_F_DATA_MHZ, ADC_BLOCK_US);
 }
 
+/**
+ * @brief Einstellungen für den nächsten Lauf ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ */
 static void print_cfg(const struct shell *sh)
 {
 	print_cfg_of(sh, &cfg);
 }
 
+/**
+ * @brief `acq cfg`: Einstellungen zeigen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv unbenutzt
+ * @return 0
+ */
 static int cmd_cfg(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -66,6 +86,14 @@ static int cmd_cfg(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief `acq cs 1|2`: CS-Variante B-CS1 oder B-CS2 für den nächsten Lauf wählen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv argv[1] = "1" oder "2"
+ * @return 0 oder -EINVAL
+ */
 static int cmd_cs(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -81,6 +109,13 @@ static int cmd_cs(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief Text "on" oder "off" auswerten.
+ *
+ * @param[in] s Eingabe
+ * @param[out] v true bei "on"; bei einem Fehler unverändert
+ * @return 0 oder -EINVAL
+ */
 static int parse_onoff(const char *s, bool *v)
 {
 	if (strcmp(s, "on") == 0) {
@@ -93,6 +128,14 @@ static int parse_onoff(const char *s, bool *v)
 	return 0;
 }
 
+/**
+ * @brief `acq errata on|off`: Errata-Umgehung (SPIM+0xC80) wählen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv argv[1] = "on" oder "off"
+ * @return 0 oder -EINVAL
+ */
 static int cmd_errata(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -104,6 +147,14 @@ static int cmd_errata(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief `acq anchor a1|a2`: GRTC während des Laufs aktiv halten (a1) oder nicht (a2).
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv argv[1] = "a1" oder "a2"
+ * @return 0 oder -EINVAL
+ */
 static int cmd_anchor(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -119,6 +170,14 @@ static int cmd_anchor(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief `acq sclk 2|4|8`: SCLK der Kette wählen; konfiguriert wird der ADC immer mit 2 MHz.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv argv[1] = Frequenz in MHz
+ * @return 0 oder -EINVAL
+ */
 static int cmd_sclk(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -133,6 +192,14 @@ static int cmd_sclk(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief `acq mode ring|lin`: DMA-Ring oder lineare DMA wählen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv argv[1] = "ring" oder "lin"
+ * @return 0 oder -EINVAL
+ */
 static int cmd_mode(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -148,6 +215,14 @@ static int cmd_mode(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief `acq rxdelay 0..7`: Abtastverzögerung IFTIMING.RXDELAY von SPIM23 wählen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv argv[1] = Registerwert 0 bis 7
+ * @return 0 oder -EINVAL
+ */
 static int cmd_rxdelay(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -162,6 +237,14 @@ static int cmd_rxdelay(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief `acq probe`: prüfen, ob der ADC da ist (DRDY, ID). X1 bleibt danach an.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv unbenutzt
+ * @return 0 oder -EIO
+ */
 static int cmd_probe(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -184,6 +267,13 @@ static int cmd_probe(const struct shell *sh, size_t argc, char **argv)
 	return r == ADC_PROBE_OK ? 0 : -EIO;
 }
 
+/**
+ * @brief Kennwerte eines Histogramms in einer Zeile "ACQ <name>" ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] name Kürzel der Zeile, z. B. "A1D"
+ * @param[in] h Histogramm
+ */
 static void print_hist_line(const struct shell *sh, const char *name, const struct as_hist *h)
 {
 	double mean, std;
@@ -193,6 +283,13 @@ static void print_hist_line(const struct shell *sh, const char *name, const stru
 		    h->n, mean, std, h->n ? h->min : 0, h->n ? h->max : 0, h->under, h->over);
 }
 
+/**
+ * @brief Ergebnis des letzten Laufs mit Bewertung (ACQ VERDICT) ausgeben.
+ *
+ * Felder und Sollwerte: firmware/acqtest/README.md, Abschnitt "Shell".
+ *
+ * @param[in] sh Shell für die Ausgabe
+ */
 static void print_result(const struct shell *sh)
 {
 	const struct chain_result *r = chain_result_get();
@@ -227,6 +324,7 @@ static void print_result(const struct shell *sh)
 	size_t len = 0;
 	const bool ring = (c->mode == CHAIN_RING);
 
+/* Grund txt an why anhängen, wenn cond zutrifft */
 #define WHY(cond, txt)                                                                     \
 	do {                                                                               \
 		if (cond) {                                                                \
@@ -248,6 +346,21 @@ static void print_result(const struct shell *sh)
 	shell_print(sh, "ACQ VERDICT %s%s", why[0] ? "FEHLER:" : "ok", why);
 }
 
+/**
+ * @brief `acq run <ms> [mask] [mA] [pre_ms] [timeout_s]`: Lauf ausführen und Ergebnis ausgeben.
+ *
+ * Argumente wie `bu cap run`, damit capture.py beide bedient. Blockiert die Shell bis zum Ende.
+ * Die Rückgabe 0 heißt nur, dass Blöcke kamen; die Bewertung steht in ACQ VERDICT.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente mit Kommando, 2 bis 6
+ * @param[in] argv argv[1] = Dauer in ms, argv[2] = Kanalmaske (Standard 0x07), argv[3] = mA, muss 0
+ *            sein, argv[4] und argv[5] ohne Wirkung
+ * @retval 0 mindestens ein Block erfasst
+ * @retval -EINVAL Argument oder Einstellung ungültig
+ * @retval -ENOTSUP Auslösung verlangt
+ * @retval andere Fehler von chain_run() ohne einen Block
+ */
 static int cmd_run(const struct shell *sh, size_t argc, char **argv)
 {
 	uint32_t ms = (uint32_t)strtoul(argv[1], NULL, 0);
@@ -293,6 +406,14 @@ static int cmd_run(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief `acq info`: Ergebnis des letzten Laufs noch einmal ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv unbenutzt
+ * @return 0 oder -ENODATA ohne Lauf
+ */
 static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -305,6 +426,14 @@ static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief `acq hist a1|a2|lat|fit`: Histogramm ausgeben, nur besetzte 1-us-Klassen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv argv[1] = "a1", "a2", "lat" oder "fit"
+ * @return 0 oder -EINVAL
+ */
 static int cmd_hist(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -338,6 +467,14 @@ static int cmd_hist(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief `acq blocks [ab] [anzahl]`: Blockprotokoll mit Ankern und Kennungen ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente mit Kommando, 1 bis 3
+ * @param[in] argv argv[1] = erster Block (Standard 0), argv[2] = Anzahl (Standard alle)
+ * @return 0
+ */
 static int cmd_blocks(const struct shell *sh, size_t argc, char **argv)
 {
 	const uint64_t *a1, *a2;
@@ -355,11 +492,25 @@ static int cmd_blocks(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief Rückruf für capout: eine Zeile auf der Shell ausgeben.
+ *
+ * @param[in] ctx Shell (const struct shell *)
+ * @param[in] line Text ohne Zeilenende
+ */
 static void shell_line(void *ctx, const char *line)
 {
 	shell_print((const struct shell *)ctx, "%s", line);
 }
 
+/**
+ * @brief `acq out`: Mitschnitt des letzten Laufs im Format von `bu cap out` ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv unbenutzt
+ * @return 0 oder -ENODATA ohne Mitschnitt
+ */
 static int cmd_out(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);

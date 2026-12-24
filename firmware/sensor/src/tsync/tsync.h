@@ -4,6 +4,9 @@
  * Pakete und reicht die Antworten mit ihrer Empfangszeit herein. Gerechnet
  * wird auf dem Pi; die Einheit kennt ihre UTC-Zeit nicht.
  *
+ * Ohne eigene Sperre: Anfragen baut der net-Thread, Antworten kommen aus der
+ * Workqueue von OpenThread. net schützt beides mit der OpenThread-Sperre.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -16,21 +19,22 @@
 
 #include "proto/nilm_proto.h"
 
-#define TSYNC_PORT      5690u
-#define TSYNC_N         8u     /* Anfragen je Serie (Plan 8.4) */
-#define TSYNC_GAP_MS    150u
-#define TSYNC_JITTER_MS 20u    /* gegen gleichbleibende Lage zum Poll-Takt */
-#define TSYNC_POLL_MS   20u    /* Poll-Periode während der Serie */
+#define TSYNC_PORT      5690u /**< UDP-Port auf dem Pi */
+#define TSYNC_N         8u    /**< Anfragen je Serie (Plan 8.4) */
+#define TSYNC_GAP_MS    150u  /**< Grundabstand der Anfragen einer Serie in ms */
+#define TSYNC_JITTER_MS 20u   /**< gegen gleichbleibende Lage zum Poll-Takt */
+#define TSYNC_POLL_MS   20u   /**< Poll-Periode während der Serie */
 
+/** Zustand des Zeitabgleichs eines Starts. */
 struct tsync {
-	uint16_t unit_id;
-	uint32_t boot_id;
-	uint32_t seq;            /* nächste Nummer, je Epoche ab 0 */
-	uint32_t prev_seq;       /* letzter beantworteter Austausch */
-	uint64_t prev_t4_us;
-	uint32_t sent, answered;
-	uint64_t last_ok_us;     /* Empfang der letzten Antwort, 0 = nie */
-	uint64_t last_utc_ns;    /* Pi-Uhr in dieser Antwort (t3), nur zur Anzeige */
+	uint16_t unit_id;        /**< Kennung der Einheit */
+	uint32_t boot_id;        /**< Epoche; Antworten mit anderer zählen nicht */
+	uint32_t seq;            /**< nächste Nummer, je Epoche ab 0 */
+	uint32_t prev_seq;       /**< letzter beantworteter Austausch */
+	uint64_t prev_t4_us;     /**< Empfangszeit der Antwort auf prev_seq */
+	uint32_t sent, answered; /**< Anfragen und angenommene Antworten seit dem Start */
+	uint64_t last_ok_us;     /**< Empfang der letzten Antwort, 0 = nie */
+	uint64_t last_utc_ns;    /**< Pi-Uhr in dieser Antwort (t3), nur zur Anzeige */
 };
 
 /**

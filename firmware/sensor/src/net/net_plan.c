@@ -41,12 +41,19 @@ enum net_action net_plan_next(struct net_plan *p, const struct net_plan_cfg *c, 
 	enum net_action a = NET_WAIT;
 	int64_t due;
 
+	/* Die Bündelzeit läuft ab dem ersten wartenden Event, weitere verlängern sie nicht */
 	if (p->pending_ev == 0u) {
 		p->ev_waiting = false;
 	} else if (!p->ev_waiting) {
 		p->ev_waiting = true;
 		p->ev_since = now;
 	}
+	/*
+	 * Rangfolge: Status zuerst, er bringt mit der Quittung neue Aufträge (Konfiguration,
+	 * Zeitabgleich). Events vor dem Zeitabgleich, weil sie der Zweck der Einheit sind.
+	 * Zeitabgleich vor RMS und Rohdaten, sonst käme er beim Nachsenden eines vollen Speichers
+	 * stundenlang nicht dran.
+	 */
 	due = p->next_status < p->next_sync ? p->next_status : p->next_sync;
 	if (now < p->hold_until) {
 		due = p->hold_until;
@@ -64,11 +71,12 @@ enum net_action net_plan_next(struct net_plan *p, const struct net_plan_cfg *c, 
 	} else if (p->pending_raw > 0u) {
 		a = NET_RAW;
 	} else {
-		p->want_send = false;
+		p->want_send = false; /* alles Verlangte ist gesendet */
 		if (p->ev_waiting && p->ev_since + c->bundle_ms < due) {
 			due = p->ev_since + c->bundle_ms;
 		}
 	}
+	/* Ablehnungen zählen nur, solange dieselbe Aufgabe wiederholt wird */
 	if (a != p->last && a != NET_WAIT) {
 		p->last = a;
 		p->rejects = 0;
@@ -82,6 +90,10 @@ bool net_plan_done(struct net_plan *p, const struct net_plan_cfg *c, enum net_ac
 {
 	bool drop = false;
 
+	/*
+	 * Keine Antwort heißt nur, dass der Weg gestört ist, nicht dass die Nachricht falsch ist:
+	 * Die Aufgabe bleibt fällig und wird nie verworfen.
+	 */
 	if (res == NET_NO_ANSWER) {
 		if (a == NET_SYNC) {
 			/* eine Serie ohne Antwort hält die Messdaten nicht auf */
@@ -91,7 +103,7 @@ bool net_plan_done(struct net_plan *p, const struct net_plan_cfg *c, enum net_ac
 		return false;
 	}
 	if (res == NET_LATER) {
-		p->hold_until = now + NET_LATER_MS;
+		p->hold_until = now + NET_LATER_MS; /* gilt für alle Aufgaben */
 		return false;
 	}
 	if (res == NET_REJECTED) {
@@ -100,6 +112,7 @@ bool net_plan_done(struct net_plan *p, const struct net_plan_cfg *c, enum net_ac
 			return false;
 		}
 	}
+	/* Erledigt oder verworfen: für den Zeitplan ist beides dasselbe */
 	p->rejects = 0;
 	switch (a) {
 	case NET_STATUS:

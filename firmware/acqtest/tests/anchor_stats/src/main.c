@@ -11,6 +11,7 @@
 
 ZTEST_SUITE(anchor_stats, NULL, NULL, NULL, NULL, NULL);
 
+/* Randklassen gehören noch ins Histogramm; Ausreißer zählen in under/over und im Mittelwert */
 ZTEST(anchor_stats, test_hist_bins_and_overflow)
 {
 	struct as_hist h;
@@ -53,6 +54,7 @@ ZTEST(anchor_stats, test_hist_std_known)
 	zassert_within(std, 0.8178608, 1e-6);
 }
 
+/* Ohne Werte: 0 statt Division durch 0 */
 ZTEST(anchor_stats, test_hist_empty)
 {
 	struct as_hist h;
@@ -64,6 +66,7 @@ ZTEST(anchor_stats, test_hist_empty)
 	zassert_equal(std, 0.0);
 }
 
+/* Große Absolutzeiten dürfen die Rechnung nicht ungenau machen */
 ZTEST(anchor_stats, test_fit_on_exact_line)
 {
 	/* Block 20 ms, Start nach 1 h Laufzeit: Gerade trifft exakt */

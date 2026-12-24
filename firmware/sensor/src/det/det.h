@@ -3,6 +3,9 @@
  * prüft die Rahmen, führt den Rechenkern (det_core) und gibt Events,
  * 1-s-Werte und Rohdatenfenster an rec weiter.
  *
+ * Thread "det", präemptiv mit Priorität 1. main() startet ihn; die Abfragen
+ * unten kommen aus anderen Threads (Shell, ui, Status im net-Thread).
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -20,11 +23,12 @@
  */
 void det_start(void);
 
+/** Stand der Erkennung für Status, Log und Shell. */
 struct det_info {
-	struct det_stats core;
-	uint32_t lost_blocks;  /* verworfene Blöcke: Lücken, Ankerfehler, zu langsam */
-	uint32_t max_us;       /* längste Rechenzeit eines Blocks */
-	float offset[DET_CH];  /* LSB */
+	struct det_stats core; /**< Zähler des Rechenkerns */
+	uint32_t lost_blocks;  /**< verworfene Blöcke: Lücken, Ankerfehler, zu langsam */
+	uint32_t max_us;       /**< längste Rechenzeit eines Blocks */
+	float offset[DET_CH];  /**< nachgeführter Offset je Kanal in LSB */
 };
 
 /**

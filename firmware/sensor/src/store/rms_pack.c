@@ -58,6 +58,7 @@ bool rms_pack_add(struct rms_pack *p, uint64_t t_us, const uint16_t ma[NILM_N_CH
 	if (mask == 0u) {
 		return done;
 	}
+	/* Mittelwert der Quadrate, nicht der Ströme: nur so ist das Ergebnis ein Effektivwert */
 	for (unsigned int i = 0; i < NILM_N_CH; i++) {
 		p->sq[i] += (double)ma[i] * ma[i];
 	}

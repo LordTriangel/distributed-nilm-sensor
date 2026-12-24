@@ -84,7 +84,7 @@ int ring_init(struct ring *r, uint8_t area_id, struct flash_sector *sectors, uin
 	      uint32_t sector_size, uint32_t saved_ack)
 {
 	struct ring_entry e = { 0 };
-	uint32_t last = 0;
+	uint32_t last = 0; /* höchste gefundene Nummer, 0 = noch keine; Nummern beginnen bei 1 */
 	int err;
 
 	memset(r, 0, sizeof(*r));
@@ -108,6 +108,11 @@ int ring_init(struct ring *r, uint8_t area_id, struct flash_sector *sectors, uin
 	 * für die Prüfsumme): Der erste Eintrag legt fest, ab wo es noch Daten gibt.
 	 */
 	r->ack = saved_ack;
+	/*
+	 * Fehlen vor dem ersten Eintrag Nummern, dann sind ihre Sektoren gelöscht: quittiert oder
+	 * verloren, auf jeden Fall nicht mehr zu senden. Der gespeicherte Stand kann bis zu
+	 * ACK_SAVE_MS (store.c) älter sein.
+	 */
 	while (next_entry(r, &e) == 0) {
 		if (last == 0u) {
 			r->ack = MAX(saved_ack, e.hdr.seq - 1u);
@@ -117,6 +122,7 @@ int ring_init(struct ring *r, uint8_t area_id, struct flash_sector *sectors, uin
 		}
 		last = MAX(last, e.hdr.seq);
 	}
+	/* leerer Ring: die Nummern gehen trotzdem hinter dem gespeicherten Stand weiter */
 	r->seq_next = MAX(last, r->ack) + 1u;
 	return 0;
 }
@@ -172,6 +178,7 @@ static int rotate(struct ring *r)
 	uint32_t last = r->ack;
 	int err;
 
+	/* vor dem Löschen zählen, danach sind die Nummern nicht mehr lesbar */
 	while (next_entry(r, &e) == 0 && e.loc.fe_sector == old) {
 		last = MAX(last, e.hdr.seq);
 	}
@@ -181,6 +188,7 @@ static int rotate(struct ring *r)
 	}
 	r->lost += last - r->ack;
 	r->ack = last;
+	/* Position im gelöschten Sektor: wieder vorn beginnen, dort steht jetzt der nächstältere */
 	if (r->pos.fe_sector == old) {
 		memset(&r->pos, 0, sizeof(r->pos));
 	}
@@ -212,6 +220,10 @@ int ring_put(struct ring *r, uint32_t boot_id, const void *a, size_t a_len, cons
 	if (err) {
 		return err;
 	}
+	/*
+	 * Reihenfolge gegen Stromausfall: Die Länge steht schon im Flash, jetzt die Daten, zuletzt
+	 * die Endmarke. Bricht es dazwischen ab, überspringt FCB den Eintrag beim Lesen.
+	 */
 	loc.fe_data_len = (uint16_t)len;
 	off = FCB_ENTRY_FA_DATA_OFF(loc);
 	err = flash_area_write(r->fcb.fap, off, &h, sizeof(h));
@@ -227,6 +239,7 @@ int ring_put(struct ring *r, uint32_t boot_id, const void *a, size_t a_len, cons
 	if (err) {
 		return err; /* Eintrag ohne gültige Endmarke, wird beim Lesen übersprungen */
 	}
+	/* Nummer erst jetzt verbrauchen, ein Schreibfehler hinterlässt so keine Lücke */
 	if (seq != NULL) {
 		*seq = h.seq;
 	}
@@ -239,7 +252,7 @@ bool ring_ack(struct ring *r, uint32_t seq)
 	struct ring_entry e = { .loc = r->pos };
 
 	if (seq <= r->ack || seq >= r->seq_next) {
-		return false;
+		return false; /* schon quittiert oder nie vergeben */
 	}
 	r->ack = seq;
 	while (next_entry(r, &e) == 0 && e.hdr.seq <= seq) {
@@ -271,6 +284,7 @@ uint8_t ring_fill_pct(const struct ring *r)
 	if (r->ack + 1u >= r->seq_next) {
 		return 0;
 	}
+	/* Abstand vom Sektor der Position bis zum aktiven, der Ring läuft am Ende um (modulo n) */
 	used = ((uint32_t)(r->fcb.f_active.fe_sector - r->fcb.f_sectors) + n -
 		(uint32_t)(from - r->fcb.f_sectors)) % n + 1u;
 	return (uint8_t)DIV_ROUND_UP(used * 100u, n);

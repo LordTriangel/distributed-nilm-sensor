@@ -3,6 +3,8 @@
  *
  *   acq stats | start | stop
  *
+ * Läuft im Shell-Thread.
+ *
  * SPDX-License-Identifier: MIT
  */
 

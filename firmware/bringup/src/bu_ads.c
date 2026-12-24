@@ -21,7 +21,7 @@
 
 /* Kopie, damit die SCLK-Frequenz unabhängig von der DTS (8 MHz) gesetzt werden kann */
 static struct spi_dt_spec ads = SPI_DT_SPEC_GET(ADS_NODE, ADS_SPI_OP);
-static K_MUTEX_DEFINE(ads_lock);
+static K_MUTEX_DEFINE(ads_lock); /* je Rahmen, nicht über Befehl und Antwort hinweg */
 
 int bu_ads_init(void)
 {
@@ -46,7 +46,6 @@ int bu_ads_frame(uint16_t cmd, const uint16_t *data, unsigned int n, uint8_t *rx
 	return err;
 }
 
-/* Antwort auf einen Befehl kommt im nächsten Rahmen (SBAS950B 8.5.1.7) */
 int bu_ads_rreg(uint8_t addr, uint16_t *val)
 {
 	uint8_t rx[ADS_FRAME_BYTES];
@@ -75,7 +74,6 @@ int bu_ads_wreg(uint8_t addr, uint16_t val)
 	return err;
 }
 
-/* Antwort auf NULL ist das STATUS-Register (SBAS950B 8.6) */
 int bu_ads_status(uint16_t *status)
 {
 	uint8_t rx[ADS_FRAME_BYTES];
@@ -90,27 +88,18 @@ int bu_ads_status(uint16_t *status)
 	return err;
 }
 
-/*
- * Reset über SYNC/RESET: low für mindestens 2048 t_CLKIN (SBAS950B 6.6,
- * 8.4.1.2), bei 4 MHz 512 us. Gewählt 2 ms. Danach t_REGACQ = 5 us warten.
- * Ohne Takt an CLKIN wirkt der Reset nicht.
- */
 int bu_ads_pin_reset(void)
 {
 	int err = bu_pin_set_raw(&bu_sync, 0);
 
-	k_msleep(2);
+	k_msleep(2); /* > 2048 t_CLKIN */
 	err |= bu_pin_set_raw(&bu_sync, 1);
-	k_busy_wait(10);
+	k_busy_wait(10); /* > t_REGACQ */
 	(void)bu_drdy_wait(10);
 	return err;
 }
 
-/*
- * Startsequenz (Plan, Abschnitt 5): MODE mit RESET = 0, CLOCK mit allen
- * Kanälen, XTAL_DIS, OSR 1024, HR; zurücklesen; kurzer SYNC-Puls; zwei
- * Rahmen verwerfen (FIFO mit zwei Werten, SBAS950B 8.5.1.9.1).
- */
+/* BU_OSR_CODE (bu.h) rechnet mit der Bitposition, also nur für Zweierpotenzen ab 128 richtig */
 BUILD_ASSERT((CONFIG_BRINGUP_ADC_OSR & (CONFIG_BRINGUP_ADC_OSR - 1)) == 0 &&
 	     CONFIG_BRINGUP_ADC_OSR >= 128 && CONFIG_BRINGUP_ADC_OSR <= 16384,
 	     "BRINGUP_ADC_OSR muss 128 ... 16384 und eine Zweierpotenz sein");
@@ -201,6 +190,14 @@ int bu_ads_collect(uint32_t ms, struct bu_ads_stats *st)
 
 /* --- Shell --- */
 
+/**
+ * @brief `bu ads id`: ID-Register lesen (Soll 0x28xx).
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv unbenutzt
+ * @return 0 oder Fehler von bu_ads_rreg()
+ */
 static int cmd_id(const struct shell *sh, size_t argc, char **argv)
 {
 	uint16_t id;
@@ -217,6 +214,14 @@ static int cmd_id(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief `bu ads rreg <addr> [n]`: n Register ab addr einzeln lesen und ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente mit Kommando
+ * @param[in] argv argv[1] = Adresse, argv[2] = Anzahl (Standard 1)
+ * @return 0 oder Fehler von bu_ads_rreg()
+ */
 static int cmd_rreg(const struct shell *sh, size_t argc, char **argv)
 {
 	uint8_t addr = (uint8_t)strtoul(argv[1], NULL, 0);
@@ -235,6 +240,14 @@ static int cmd_rreg(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief `bu ads wreg <addr> <wert>`: ein Register schreiben und die Quittung melden.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv argv[1] = Adresse, argv[2] = Wert
+ * @return 0 oder Fehler von bu_ads_wreg()
+ */
 static int cmd_wreg(const struct shell *sh, size_t argc, char **argv)
 {
 	uint8_t addr = (uint8_t)strtoul(argv[1], NULL, 0);
@@ -246,6 +259,17 @@ static int cmd_wreg(const struct shell *sh, size_t argc, char **argv)
 	return err;
 }
 
+/**
+ * @brief `bu ads reset [cmd]`: ADC zurücksetzen und die Wirkung zeigen.
+ *
+ * Ohne Argument über den Pin SYNC/RESET, mit "cmd" über den RESET-Befehl. Die Konfiguration ist
+ * danach weg, vor Messungen `bu ads init` aufrufen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente mit Kommando
+ * @param[in] argv argv[1] = "cmd" oder nichts
+ * @return 0 oder ungleich 0 bei einem Pin- oder SPI-Fehler
+ */
 static int cmd_reset(const struct shell *sh, size_t argc, char **argv)
 {
 	uint16_t st;
@@ -271,6 +295,14 @@ static int cmd_reset(const struct shell *sh, size_t argc, char **argv)
 	return err;
 }
 
+/**
+ * @brief `bu ads init`: Startsequenz bu_ads_configure() ausführen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv unbenutzt
+ * @return 0 oder Fehler von bu_ads_configure()
+ */
 static int cmd_init(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -282,6 +314,14 @@ static int cmd_init(const struct shell *sh, size_t argc, char **argv)
 	return err;
 }
 
+/**
+ * @brief `bu ads stats [ms]`: Mittelwert, Rauschen, Min/Max je Kanal und CRC-Fehler zeigen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente mit Kommando
+ * @param[in] argv argv[1] = Messdauer in ms (Standard 500)
+ * @return 0 oder -ETIMEDOUT ohne Daten
+ */
 static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 {
 	uint32_t ms = (argc > 1) ? (uint32_t)strtoul(argv[1], NULL, 0) : 500;
@@ -302,6 +342,14 @@ static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief `bu ads dump [n]`: n Rahmen als Hex mit STATUS und CRC-Ergebnis ausgeben.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente mit Kommando
+ * @param[in] argv argv[1] = Anzahl der Rahmen (Standard 4)
+ * @return 0 oder -EIO bei einem SPI-Fehler
+ */
 static int cmd_dump(const struct shell *sh, size_t argc, char **argv)
 {
 	uint32_t n = (argc > 1) ? (uint32_t)strtoul(argv[1], NULL, 0) : 4;
@@ -321,13 +369,22 @@ static int cmd_dump(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief `bu ads burst [ms]`: dauernd RREG-Rahmen senden, Antworten verwerfen.
+ *
+ * Für Oszilloskop an TP9 (SCLK), TP11 (MOSI), TP12 (CS), R2 (MISO).
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente mit Kommando
+ * @param[in] argv argv[1] = Dauer in ms (Standard 2000)
+ * @return 0
+ */
 static int cmd_burst(const struct shell *sh, size_t argc, char **argv)
 {
 	uint32_t ms = (argc > 1) ? (uint32_t)strtoul(argv[1], NULL, 0) : 2000;
 	int64_t end = k_uptime_get() + ms;
 	uint32_t n = 0;
 
-	/* Für Oszilloskop an TP9 (SCLK), TP11 (MOSI), TP12 (CS), R2 (MISO) */
 	while (k_uptime_get() < end) {
 		(void)bu_ads_frame(ads_cmd_rreg(ADS_REG_ID, 1), NULL, 0, NULL);
 		n++;

@@ -1,9 +1,13 @@
 /*
  * Modul acq: Erfassung in Blöcken zu ADC_N_BLOCK Rahmen (Softwareplan 4.4).
  * Heute Stufe A (DRDY-Interrupt + Zephyr-SPI, ein Rahmen je DRDY); die
- * Übergabe an den Verbraucher (später det) ist schon die von Stufe B:
+ * Übergabe an den Verbraucher (det) ist schon die von Stufe B:
  * {block_no, anchor_us, anchor_ok, p_data, flags}. Stufe B ersetzt nur die
  * Quelle der Blöcke, nicht diese Schnittstelle.
+ *
+ * Gelesen wird im eigenen Thread acq_tid (kooperativ, Priorität 2). Starten
+ * und Anhalten dürfen main, pwr, det und die Shell; eine Sperre ordnet sie.
+ * Blöcke abholen darf nur ein Thread, det.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -19,14 +23,14 @@
 #include "adc.h"
 #include "adc_raster.h"
 
-/* Erster Block nach Start oder Neuaufsetzen: liefert nur A_0, für det verwerfen */
+/** Erster Block nach Start oder Neuaufsetzen: liefert nur A_0, für det verwerfen */
 #define ACQ_BLK_F_FIRST      (1u << 0)
-/* Anker aus der ISR-Zeit (Stufe A, Variante A2), nicht aus dem GRTC-Capture */
+/** Anker aus der ISR-Zeit (Stufe A, Variante A2), nicht aus dem GRTC-Capture */
 #define ACQ_BLK_F_ANCHOR_ISR (1u << 1)
-/* Verbraucher war zu langsam, mindestens ein Block davor wurde verworfen */
+/** Verbraucher war zu langsam, mindestens ein Block davor wurde verworfen */
 #define ACQ_BLK_F_OVERRUN    (1u << 2)
 
-/*
+/**
  * Abgezogene Filterlaufzeit in us: Sinc3 (1,5 Datenperioden, aus dem Takt)
  * + interne Verarbeitung + RC-Filter [Schätzung, Plan 4.4; T-TIME-1].
  * 413 us bei 4 kSPS, 422 us bei 3906,25 SPS.
@@ -34,31 +38,33 @@
 #define ACQ_FILTER_DELAY_US \
 	((uint32_t)ADC_DIV_ROUND(ADC_SINC3_DELAY_NS, 1000u) + ACQ_T_PROC_US + ACQ_T_RC_US)
 
+/** Übergabe eines Blocks an den Verbraucher, siehe acq_block_get(). */
 struct acq_block {
-	uint32_t block_no;     /* fortlaufend seit acq_start() */
-	uint64_t anchor_us;    /* GRTC-Zeit (us) des DRDY zum letzten Rahmen des Blocks */
-	bool anchor_ok;
-	uint16_t flags;        /* ACQ_BLK_F_* */
-	const uint8_t *p_data; /* ADC_N_BLOCK Rahmen zu ADS_FRAME_BYTES, Rohdaten wie vom ADC */
+	uint32_t block_no;     /**< fortlaufend seit acq_start() */
+	uint64_t anchor_us;    /**< GRTC-Zeit (us) des DRDY zum letzten Rahmen des Blocks */
+	bool anchor_ok;        /**< anchor_us ist gültig (Stufe A: immer) */
+	uint16_t flags;        /**< ACQ_BLK_F_* */
+	const uint8_t *p_data; /**< ADC_N_BLOCK Rahmen zu ADS_FRAME_BYTES, Rohdaten wie vom ADC */
 };
 
+/** Zähler der Erfassung seit dem Einschalten; sie laufen über acq_stop() hinweg weiter. */
 struct acq_stats {
-	uint32_t blocks;
-	uint32_t frames;
-	uint32_t frames_missed;  /* DRDY-Flanken ohne gelesenen Rahmen */
-	uint32_t drdy_timeouts;  /* kein DRDY in 3 Blockdauern -> pwr */
-	uint32_t spi_errors;
-	uint32_t resyncs;        /* nach Lücken: SYNC und neuer Block */
-	uint32_t overruns;       /* verworfene Blöcke, Verbraucher zu langsam */
+	uint32_t blocks;        /**< fertige Blöcke, auch später verworfene */
+	uint32_t frames;        /**< gelesene Rahmen */
+	uint32_t frames_missed; /**< DRDY-Flanken ohne gelesenen Rahmen */
+	uint32_t drdy_timeouts; /**< kein DRDY in 3 Blockdauern -> pwr */
+	uint32_t spi_errors;    /**< fehlgeschlagene SPI-Transfers */
+	uint32_t resyncs;       /**< nach Lücken: SYNC und neuer Block */
+	uint32_t overruns;      /**< verworfene Blöcke, Verbraucher zu langsam */
 	uint32_t restarts;       /* Neuaufbau nach RESET-Bit oder unbrauchbarem Block (acq_recover) */
 	/* aus acq_block_check() */
-	uint32_t crc_errors;
-	uint32_t reset_frames;   /* STATUS.RESET: ADC hat neu gestartet */
-	uint32_t rx_crc_errors;  /* STATUS.CRC_ERR */
-	uint32_t regmap_frames;  /* STATUS.REG_MAP */
-	uint32_t drdy_missing;   /* Statusbits DRDYn nicht für alle Kanäle gesetzt */
-	uint32_t clip_frames;
-	bool running;
+	uint32_t crc_errors; /**< Rahmen mit falschem Ausgangs-CRC */
+	uint32_t reset_frames; /**< STATUS.RESET: ADC hat neu gestartet */
+	uint32_t rx_crc_errors; /**< STATUS.CRC_ERR: ADC bekam einen Befehl mit falschem CRC */
+	uint32_t regmap_frames; /**< STATUS.REG_MAP: Registerinhalt hat sich geändert */
+	uint32_t drdy_missing; /**< Statusbits DRDYn nicht für alle Kanäle gesetzt */
+	uint32_t clip_frames; /**< Rahmen mit einem Kanal am Vollausschlag */
+	bool running; /**< Erfassungsthread liest gerade Rahmen */
 };
 
 /**
@@ -143,7 +149,7 @@ int acq_block_get(struct acq_block *blk, k_timeout_t timeout);
  */
 uint32_t acq_block_check(const struct acq_block *blk, uint32_t *n_crc);
 
-/* Neuaufbauten ohne brauchbaren Block dazwischen, danach ANALOG_AUS (acq_recover()) */
+/** Neuaufbauten ohne brauchbaren Block dazwischen, danach ANALOG_AUS (acq_recover()) */
 #define ACQ_RECOVER_MAX 3
 
 /**

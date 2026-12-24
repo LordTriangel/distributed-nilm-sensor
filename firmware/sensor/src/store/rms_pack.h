@@ -1,6 +1,7 @@
 /*
  * Sammelt 1-s-Effektivwerte zu einem Eintrag für rms_log (= ein Funkpaket
- * POST r, Softwareplan 4.7). Ohne Zephyr.
+ * POST r, Softwareplan 4.7). Ohne Zephyr und ohne Sperre; benutzt nur vom
+ * Thread rec.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -13,16 +14,19 @@
 
 #include "proto/nilm_proto.h"
 
+/** Zeitpunkte je Eintrag; mit 8 Kanälen 504 Byte Nutzlast (FORMAT.md 4) */
 #define RMS_PACK_POINTS 30u
 
+/** Zustand des Sammlers. */
 struct rms_pack {
-	struct nilm_rms out;       /* fertiger Eintrag, wenn eine Funktion true liefert */
-	uint16_t interval_ms;      /* Vielfaches von 1000 */
-	uint8_t n, n_ch, mask;
-	uint8_t n_sec;             /* Sekunden im laufenden Intervall */
-	uint64_t t_last_us;        /* letzter Wert, zur Lückenerkennung */
-	uint64_t t_point_us;       /* Ende des letzten vollständigen Intervalls */
-	double sq[NILM_N_CH];
+	struct nilm_rms out;   /**< fertiger Eintrag, wenn eine Funktion true liefert */
+	uint16_t interval_ms;  /**< Vielfaches von 1000 */
+	uint8_t n, n_ch, mask; /**< fertige Zeitpunkte, Zahl der Kanäle, Kanalmaske */
+	uint8_t n_sec;         /**< Sekunden im laufenden Intervall */
+	uint64_t t_last_us;    /**< letzter Wert, zur Lückenerkennung */
+	uint64_t t_point_us;   /**< Ende des letzten vollständigen Intervalls */
+	double sq[NILM_N_CH];  /**< Summe der Quadrate im laufenden Intervall, mA² */
+	/** Werte in mA, Anordnung wie in nilm_rms */
 	uint16_t values[NILM_RMS_MAX_VALUES];
 };
 

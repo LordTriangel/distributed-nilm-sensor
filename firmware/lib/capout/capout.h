@@ -11,7 +11,8 @@
  *   CAP END lines=.. bytes=..
  *
  * Gespeichert sind je Rahmen die 24-bit-Rohwörter der Kanäle aus `mask`
- * in aufsteigender Kanalfolge, MSB zuerst. Ohne Zephyr-Abhängigkeit.
+ * in aufsteigender Kanalfolge, MSB zuerst. Ohne Zephyr-Abhängigkeit; läuft
+ * im Thread des Aufrufers (Shell), ausgegeben wird über dessen Rückruf.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -21,34 +22,36 @@
 
 #include <stdint.h>
 
+/** Kopfdaten eines Mitschnitts; Schlüssel in "CAP HDR" gleichnamig. */
 struct capout_hdr {
-	uint32_t frames;
-	uint8_t mask;
-	uint32_t period_ns;
-	uint32_t lsb_fv;      /* LSB in Femtovolt (143051147 bei Gain 1), ausgegeben als lsb_nv=143.051147 */
-	uint32_t ratio;
-	uint32_t burden_mohm;
-	uint32_t pre;
-	int32_t trig;
-	uint32_t trig_ma;
-	uint32_t crc;
-	uint32_t clip;
-	int32_t missed;
-	uint32_t fdata_mhz;   /* zusätzlicher Schlüssel, Datenrate in mHz */
+	uint32_t frames;    /**< Rahmen im Mitschnitt */
+	uint8_t mask;       /**< ausgegebene Kanäle, Bit k = Kanal k */
+	uint32_t period_ns; /**< Abstand der Rahmen in ns */
+	/** LSB in Femtovolt (143051147 bei Gain 1), ausgegeben als lsb_nv=143.051147 */
+	uint32_t lsb_fv;
+	uint32_t ratio;       /**< Übersetzung des Stromwandlers */
+	uint32_t burden_mohm; /**< Bürde in mOhm */
+	uint32_t pre;         /**< Rahmen vor der Auslösung */
+	int32_t trig;         /**< Rahmen der Auslösung, -1 = keine */
+	uint32_t trig_ma;     /**< Auslöseschwelle in mA, 0 = ohne Auslösung */
+	uint32_t crc;         /**< Rahmen mit CRC-Fehler */
+	uint32_t clip;        /**< Rahmen am Vollausschlag */
+	int32_t missed;       /**< verpasste Rahmen während der Aufnahme */
+	uint32_t fdata_mhz;   /**< zusätzlicher Schlüssel, Datenrate in mHz */
 };
 
-/*
+/**
  * Quelle: Ringpuffer für `ring_frames` Rahmen, ältester Rahmen bei `start`, je Rahmen
  * `stride` Byte; der Wert von Kanal k steht bei Byte `ch_off[k]` im Rahmen.
  * Gepackt (wie bu cap): stride = 3 * nch, ch_off = 0, 3, 6 ...
  * Volle ADC-Rahmen: stride = 30, ch_off[k] = 3 * (1 + k).
  */
 struct capout_src {
-	const uint8_t *buf;
-	uint32_t ring_frames;
-	uint32_t start;
-	uint32_t stride;
-	uint8_t ch_off[8];
+	const uint8_t *buf;   /**< Ringpuffer */
+	uint32_t ring_frames; /**< Größe des Rings in Rahmen */
+	uint32_t start;       /**< Index des ältesten Rahmens */
+	uint32_t stride;      /**< Byte je Rahmen */
+	uint8_t ch_off[8];    /**< Lage von Kanal k im Rahmen in Byte */
 };
 
 /**

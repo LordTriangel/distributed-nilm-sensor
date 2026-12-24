@@ -1,4 +1,7 @@
 /*
+ * Sendeplanung (net_plan) mit vorgegebener Zeit: Rangfolge, Bündelzeit,
+ * Verhalten bei fehlender Antwort, Ablehnung und überlastetem Pi.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -10,9 +13,13 @@ static const struct net_plan_cfg C = {
 	.bundle_ms = 5000, .sync_ms = 60000, .status_ms = 600000, .max_payload = 512,
 };
 static struct net_plan p;
-static uint32_t w;
+static uint32_t w; /* Wartezeit aus dem letzten net_plan_next(), ms */
 
-/* frisch angemeldet: Status und erste Serie sind erledigt */
+/**
+ * @brief Vor jedem Test: frisch angemeldet, Status und erste Serie sind erledigt.
+ *
+ * @param[in] f unbenutzt
+ */
 static void before(void *f)
 {
 	ARG_UNUSED(f);
@@ -65,6 +72,7 @@ ZTEST(net_plan, test_order_events_rms_raw)
 	zassert_equal(net_plan_next(&p, &C, 60000, &w), NET_SYNC);
 }
 
+/* Messdaten gehen nicht verloren, nur weil der Pi lange weg ist */
 ZTEST(net_plan, test_timeout_repeats_forever)
 {
 	p.pending_ev = 14;
@@ -85,6 +93,7 @@ ZTEST(net_plan, test_unanswered_sync_does_not_block_data)
 	zassert_equal(w, 10000);
 }
 
+/* Eine Nachricht, die der Pi nie annimmt, darf die folgenden nicht aufhalten */
 ZTEST(net_plan, test_dropped_after_three_rejects)
 {
 	p.pending_ev = 14;
@@ -95,6 +104,7 @@ ZTEST(net_plan, test_dropped_after_three_rejects)
 	zassert_false(net_plan_done(&p, &C, NET_EVENTS, NET_REJECTED, 1000), "zählt neu");
 }
 
+/* 5.xx: Pause statt Dauerfeuer, danach dieselbe Aufgabe */
 ZTEST(net_plan, test_server_busy_waits)
 {
 	p.pending_ev = 14;

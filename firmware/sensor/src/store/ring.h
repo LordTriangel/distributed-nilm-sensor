@@ -17,26 +17,29 @@
 #include <stdint.h>
 #include <zephyr/fs/fcb.h>
 
+/** Kopf eines Eintrags im Flash, 12 Byte. */
 struct ring_hdr {
-	uint32_t seq;
-	uint32_t boot_id;
-	uint16_t len;    /* Nutzdaten */
-	uint16_t crc;    /* CRC-16/CCITT über seq, boot_id, len und Nutzdaten */
+	uint32_t seq;     /**< fortlaufende Nummer, ab 1 */
+	uint32_t boot_id; /**< Start, in dem der Eintrag entstand */
+	uint16_t len;     /**< Nutzdaten */
+	uint16_t crc;     /**< CRC-16/CCITT über seq, boot_id, len und Nutzdaten */
 };
 BUILD_ASSERT(sizeof(struct ring_hdr) == 12);
 
+/** Zustand eines Rings im RAM; ring_init() stellt ihn aus dem Flash wieder her. */
 struct ring {
-	struct fcb fcb;
-	struct fcb_entry pos;  /* letzter quittierter Eintrag; fe_sector = NULL: Anfang */
-	uint32_t seq_next;
-	uint32_t ack;          /* alles bis hier quittiert oder verloren */
-	uint32_t lost;         /* unquittiert überschrieben oder unlesbar */
-	uint32_t formats;      /* Ring war unlesbar und wurde neu angelegt */
+	struct fcb fcb;       /**< Verwaltung durch Zephyr */
+	struct fcb_entry pos; /**< letzter quittierter Eintrag; fe_sector = NULL: Anfang */
+	uint32_t seq_next;    /**< Nummer des nächsten Eintrags */
+	uint32_t ack;         /**< alles bis hier quittiert oder verloren */
+	uint32_t lost;        /**< unquittiert überschrieben oder unlesbar */
+	uint32_t formats;     /**< Ring war unlesbar und wurde neu angelegt */
 };
 
+/** Fundstelle eines Eintrags mit seinem Kopf. Gilt nur, solange der Ring nicht rotiert. */
 struct ring_entry {
-	struct fcb_entry loc;
-	struct ring_hdr hdr;
+	struct fcb_entry loc; /**< Lage im Flash; fe_sector = NULL: noch vor dem ersten */
+	struct ring_hdr hdr;  /**< gelesener Kopf */
 };
 
 /**

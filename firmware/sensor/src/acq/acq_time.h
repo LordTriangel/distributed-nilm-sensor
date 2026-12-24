@@ -10,6 +10,8 @@
  * k = 0 .. N_BLOCK-1 der Rahmen im Block. Der letzte Rahmen (k = N_BLOCK-1)
  * fällt damit genau auf A_j.
  *
+ * Benutzt von acq.h und det_core.c, jeweils im Thread des Aufrufers.
+ *
  * Übernommen aus dem Zweig gemini/sensor-m1-m2-adc-acq (acq_time.c),
  * angepasst: N_BLOCK, Sollabstand und Toleranz als Parameter.
  *
@@ -26,7 +28,7 @@
 extern "C" {
 #endif
 
-/* Ankerabstand Soll ± 0,5 %, sonst Lücke (Plan 4.4, T-ACQ-1) */
+/** Ankerabstand Soll ± 0,5 %, sonst Lücke (Plan 4.4, T-ACQ-1) */
 #define ACQ_ANCHOR_TOL_PPM 5000u
 
 /*
@@ -35,8 +37,8 @@ extern "C" {
  * Die Sinc3-Laufzeit (1,5 Datenperioden) hängt vom Takt ab und kommt aus
  * ADC_SINC3_DELAY_NS (acq.h: ACQ_FILTER_DELAY_US).
  */
-#define ACQ_T_PROC_US 11u
-#define ACQ_T_RC_US   27u
+#define ACQ_T_PROC_US 11u /**< interne Verarbeitung des ADC in us [Schätzung] */
+#define ACQ_T_RC_US   27u /**< Laufzeit des RC-Filters am Eingang in us [Schätzung] */
 
 /**
  * @brief Abstand zweier Blockanker gegen den Sollwert prüfen.

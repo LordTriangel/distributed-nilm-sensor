@@ -16,9 +16,14 @@
 #include "vector_check.h"
 #include "vectors_gen.h"
 
+/* Gemeinsame Signaturen, damit alle Nachrichten über eine Tabelle laufen */
 typedef int (*enc_fn)(const void *m, uint8_t *buf, size_t cap);
 typedef int (*dec_fn)(const uint8_t *buf, size_t len, void *m);
 
+/*
+ * enc_<n>() und dec_<n>(): Codec einer Nachricht mit void-Zeiger statt Strukturtyp. Der Aufruf
+ * über einen nur umgewandelten Funktionszeiger wäre in C undefiniert.
+ */
 #define CODEC(n, T)                                                                                \
 	static int enc_##n(const void *m, uint8_t *buf, size_t cap)                                \
 	{                                                                                          \
@@ -37,6 +42,14 @@ CODEC(ack, struct nilm_ack)
 CODEC(sync_req, struct nilm_sync_req)
 CODEC(sync_resp, struct nilm_sync_resp)
 
+/**
+ * @brief nilm_cfg_decode() mit der Signatur dec_fn; einen Kodierer gibt es nicht.
+ *
+ * @param[in] buf empfangene Bytes
+ * @param[in] len Anzahl der Bytes
+ * @param[out] m struct nilm_cfg
+ * @return wie nilm_cfg_decode()
+ */
 static int dec_cfg(const uint8_t *buf, size_t len, void *m)
 {
 	return nilm_cfg_decode(buf, len, (struct nilm_cfg *)m);
@@ -79,6 +92,13 @@ const struct vec *vector_get(size_t i)
 	return &vectors[i];
 }
 
+/**
+ * @brief Zwei Kanaleinträge vergleichen, Feld für Feld (Füllbytes dürfen abweichen).
+ *
+ * @param[in] a erster Eintrag
+ * @param[in] b zweiter Eintrag
+ * @return true, wenn gleich
+ */
 static bool cfg_ch_equal(const struct nilm_cfg_ch *a, const struct nilm_cfg_ch *b)
 {
 	return a->present == b->present && a->ch == b->ch && a->enabled == b->enabled &&
@@ -87,6 +107,13 @@ static bool cfg_ch_equal(const struct nilm_cfg_ch *a, const struct nilm_cfg_ch *
 	       a->raw_enabled == b->raw_enabled;
 }
 
+/**
+ * @brief Zwei Konfigurationen vergleichen, Feld für Feld.
+ *
+ * @param[in] a erste Konfiguration
+ * @param[in] b zweite Konfiguration
+ * @return true, wenn gleich
+ */
 static bool cfg_equal(const struct nilm_cfg *a, const struct nilm_cfg *b)
 {
 	if (a->cfg_ver != b->cfg_ver || a->n_channels != b->n_channels) {
@@ -112,6 +139,13 @@ static bool cfg_equal(const struct nilm_cfg *a, const struct nilm_cfg *b)
 	       a->op.max_payload == b->op.max_payload;
 }
 
+/**
+ * @brief Prüfen, ob buf genau die Bytes des Vektors enthält.
+ *
+ * @param[in] n Länge aus dem Kodierer; negativ = Kodierfehler
+ * @param[in] v Vektor
+ * @return true, wenn gleich
+ */
 static bool same_bytes(int n, const struct vec *v)
 {
 	return n == (int)v->len && memcmp(buf, v->data, v->len) == 0;

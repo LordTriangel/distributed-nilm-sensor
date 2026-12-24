@@ -22,7 +22,7 @@ LOG_MODULE_REGISTER(det, LOG_LEVEL_INF);
 
 #define DET_STACK    4096
 #define DET_PRIORITY K_PRIO_PREEMPT(1) /* unter acq (kooperativ), über store und net */
-#define WAIT_MS      1000
+#define WAIT_MS      1000 /* so lange ohne Block, dann gilt die Messung als angehalten */
 
 BUILD_ASSERT(ADC_N_HALF <= DET_N_HALF_MAX, "Datenrate über 4 kSPS: DET_N_HALF_MAX erhöhen");
 BUILD_ASSERT(ADC_N_BLOCK == 2u * ADC_N_HALF, "Blocklänge muss gerade sein");
@@ -35,6 +35,7 @@ static struct cfg cfg;
 static uint32_t cfg_seen;
 static uint32_t lost_blocks, max_us;
 
+/* Kopien für Leser in anderen Threads; core selbst fasst nur der det-Thread an */
 static K_MUTEX_DEFINE(out_lock);
 static K_CONDVAR_DEFINE(sec_cond);
 static float rms_now[DET_CH], rms_sec[DET_CH];
@@ -157,6 +158,7 @@ static bool cfg_reload(void)
 	if (ch_changed) {
 		/* Kalibrierung oder Freigabe geändert: der Pegelsprung ist kein Schaltereignis */
 		det_core_gap(&core);
+		/* ohne gemerkten Pegel vergleicht der Kern nicht über die Umstellung hinweg */
 		for (uint32_t i = 0; i < DET_CH; i++) {
 			core.ch[i].has_gap_level = false;
 			pga_changed |= old.ch[i].pga != cfg.ch[i].pga;
@@ -256,6 +258,7 @@ static void det_thread(void *p1, void *p2, void *p3)
 		}
 		diag_alive(DIAG_WDT_DET);
 		if (cfg_gen() != cfg_seen && cfg_reload()) {
+			/* Block verwerfen, er kann noch mit den alten Werten aufgenommen sein */
 			in_step = false;
 			continue;
 		}

@@ -25,6 +25,7 @@ ZTEST(proto, test_vectors)
 	TC_PRINT("%zu Vektoren geprüft\n", vector_count());
 }
 
+/* Fälle, die kein Vektor abdeckt, siehe extra_checks() */
 ZTEST(proto, test_encode_limits)
 {
 	const char *err = extra_checks();

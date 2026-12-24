@@ -57,6 +57,11 @@ uint8_t pwr_status_flags(const struct pwr_in *in)
 
 enum pwr_state pwr_next_state(enum pwr_state cur, const struct pwr_in *in)
 {
+	/*
+	 * Hysterese: hinein unter 3050 mV, heraus erst über 3300 mV. Ohne Last erholt sich die
+	 * Spannung, sonst schaltete die Einheit ständig um. Das + 1 lässt 3300 mV selbst noch als
+	 * leer gelten. Eine fehlende Messung (0) schaltet nicht ab.
+	 */
 	bool low = in->vbat_mv != 0u && !in->vbus &&
 		   in->vbat_mv < (cur == PWR_ST_BATT_LOW ? PWR_BATT_OK_MV + 1u : PWR_BATT_LOW_MV);
 

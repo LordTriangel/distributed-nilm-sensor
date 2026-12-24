@@ -1,4 +1,6 @@
 /*
+ * Zustandslogik, Statusflags und Ladestand aus pwr_core.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -9,6 +11,11 @@
 
 static struct pwr_in in;
 
+/**
+ * @brief Vor jedem Test: Normalfall, eingerichtet, Akku gut, Analogteil misst.
+ *
+ * @param[in] f unbenutzt
+ */
 static void before(void *f)
 {
 	ARG_UNUSED(f);
@@ -52,6 +59,7 @@ ZTEST(pwr, test_storage_only_ends_with_reset)
 	zassert_equal(pwr_next_state(PWR_ST_STORAGE, &in), PWR_ST_STORAGE);
 }
 
+/* "nie angelaufen" und "ausgefallen" unterscheiden sich nur durch analog_was_ok */
 ZTEST(pwr, test_flags)
 {
 	zassert_equal(pwr_status_flags(&in), 0);
@@ -65,6 +73,7 @@ ZTEST(pwr, test_flags)
 		      NILM_PWR_ANALOG_NEVER | NILM_PWR_USB | NILM_PWR_UVLO_SUSPECT);
 }
 
+/* Stützstellen, Zwischenwert, Ränder; die Kurve darf nirgends fallen */
 ZTEST(pwr, test_soc)
 {
 	zassert_equal(pwr_soc_pct(4250, false), 100);

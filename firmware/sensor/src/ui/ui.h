@@ -1,5 +1,6 @@
 /*
- * Modul ui: Taster und OLED (Softwareplan 4.10).
+ * Modul ui: Taster und OLED (Softwareplan 4.10). Eigener Thread mit Priorität
+ * 8, hinter det, rec und net: Die Anzeige darf keinen davon aufhalten.
  *
  * SPDX-License-Identifier: MIT
  */

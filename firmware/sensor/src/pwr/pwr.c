@@ -47,17 +47,19 @@ static struct gpio_callback eh_cb;
 
 static pwr_start_fn start_fn;
 static atomic_t analog = ATOMIC_INIT(PWR_ANALOG_UNKNOWN);
-static atomic_t fault_retries;
+static atomic_t fault_retries; /* schnelle Startversuche seit dem letzten Erfolg */
 
+/* lock schützt alles bis eh; Spinlock, weil auch eh_isr() zugreift */
 static struct k_spinlock lock;
 static struct pwr_in in;
 static enum pwr_state state;
 static uint32_t vbat_acc;             /* VBAT_SMOOTH-facher Mittelwert, 0 = leer */
 static int8_t temp_c;
+/* Erntezeit; Zeiten in ms wie k_uptime_get() */
 static struct {
-	bool on;
-	int64_t since, window;
-	int64_t on_ms;
+	bool on;               /* EH_ON zuletzt */
+	int64_t since, window; /* Beginn der laufenden Ernte, Beginn des Zeitfensters */
+	int64_t on_ms;         /* abgeschlossene Erntezeit im Fenster */
 } eh;
 
 static void retry_handler(struct k_work *work);
@@ -115,6 +117,11 @@ static void read_sensors(void)
 		if (vbat_acc == 0u || in.vbus != (usb.val1 != 0)) {
 			vbat_acc = (uint32_t)mv * VBAT_SMOOTH;
 		} else {
+			/*
+			 * m += (x - m) / 4, gerechnet mit dem 4-fachen Mittelwert, damit beim
+			 * Teilen kaum etwas verloren geht. Ein einzelner Ausreißer löst so kein
+			 * AKKU_LEER aus.
+			 */
 			vbat_acc += (uint32_t)mv - vbat_acc / VBAT_SMOOTH;
 		}
 	} else {
@@ -204,7 +211,7 @@ static void enter(enum pwr_state next)
 		return;
 	}
 	LOG_INF("Zustand %s -> %s", pwr_state_str(old), pwr_state_str(next));
-	state_set(next);
+	state_set(next); /* zuerst: der letzte Status unten meldet schon den neuen Zustand */
 	if (next == PWR_ST_BATT_LOW) {
 		(void)k_work_cancel_delayable(&retry_work);
 		analog_shutdown();
@@ -214,6 +221,7 @@ static void enter(enum pwr_state next)
 		return;
 	}
 	if (old == PWR_ST_BATT_LOW) {
+		/* der Analogteil bleibt aus, bis der Startversuch gelingt */
 		net_radio(true, 0);
 		(void)k_work_reschedule_for_queue(&pwr_wq, &retry_work, K_SECONDS(1));
 	}
@@ -236,7 +244,7 @@ static void update_handler(struct k_work *work)
 	in.analog_was_ok |= in.analog == PWR_ANALOG_OK;
 	cur = in;
 	k_spin_unlock(&lock, key);
-	cur.provisioned = net_provisioned();
+	cur.provisioned = net_provisioned(); /* außerhalb der Sperre, gehört net */
 	enter(pwr_next_state(state, &cur));
 }
 
@@ -339,6 +347,10 @@ void pwr_report_analog(enum pwr_analog s)
 		(void)k_work_cancel_delayable(&retry_work);
 		break;
 	case PWR_ANALOG_FAULT:
+		/*
+		 * DRDY kommt, also ist der Analogteil versorgt: Ein gestörter Registerzugriff
+		 * kann sich sofort geben. Erst danach der lange Abstand wie ohne Versorgung.
+		 */
 		if (atomic_inc(&fault_retries) < FAULT_QUICK_RETRIES) {
 			(void)k_work_reschedule_for_queue(&pwr_wq, &retry_work, FAULT_QUICK_DELAY);
 			break;

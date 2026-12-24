@@ -32,6 +32,7 @@
 #include "chain.h"
 #include "hal_bus.h"
 
+/* Rollen der Zähler, siehe chain.h */
 #define ACQ_SPIM    NRF_SPIM23
 #define TIMER_A NRF_TIMER22
 #define TIMER_B NRF_TIMER23
@@ -49,19 +50,20 @@ BUILD_ASSERT(DT_REG_ADDR(TIMER_B_NODE) == (uint32_t)NRF_TIMER23, "timer23 ist ni
 
 #define N_BLOCK  ADC_N_BLOCK
 #define FRAME    ADS_FRAME_BYTES
-#define BLK_B    (N_BLOCK * FRAME)
+#define BLK_B    (N_BLOCK * FRAME) /* Byte je Block */
 
 /* DMA-Ring: Block 0, Block 1, Schutzblock (fängt einen zu spät umgelenkten Rahmen) */
 static uint8_t ring[3 * BLK_B] __aligned(4);
 #define GUARD (ring + 2u * BLK_B)
-#define GUARD_MARK 0xA5u
+#define GUARD_MARK 0xA5u /* Füllmuster; ein geschriebener Rahmen überschreibt es */
 
 /* Großer Puffer: Mitschnitt (Ring) bzw. DMA-Ziel (linear, letzter Block = Schutz) */
 static uint8_t big[CONFIG_ACQTEST_BUF_KB * 1024u] __aligned(4);
 
+/* Sende-Rahmen der Kette, nur bei B-CS2 benutzt (NULL mit Eingangs-CRC) */
 static uint8_t txbuf[FRAME] __aligned(4);
 
-/* Blockprotokoll */
+/* Blockprotokoll: Anker in us, Kennungen CHAIN_BLK_*, rec_ok1 = A1 gültig */
 static uint64_t rec_a1[CONFIG_ACQTEST_MAX_BLOCKS];
 static uint64_t rec_a2[CONFIG_ACQTEST_MAX_BLOCKS];
 static uint8_t rec_flags[CONFIG_ACQTEST_MAX_BLOCKS];
@@ -69,46 +71,57 @@ static uint8_t rec_ok1[CONFIG_ACQTEST_MAX_BLOCKS];
 
 static struct chain_result res;
 static struct adc_dev dev;
-static int32_t grtc_ch = -1;
-static uint8_t cs_ch;
+static int32_t grtc_ch = -1; /* GRTC-Kanal für Anker A1, -1 = chain_init() fehlt */
+static uint8_t cs_ch; /* GPIOTE-Kanal für CS (B-CS1) */
 
+/* Eine DPPI-Verbindung: ein Ereignis, eine Aufgabe, dazu weitere Endpunkte auf demselben Kanal */
 struct gppi_conn {
 	nrfx_gppi_handle_t h;
-	uint32_t eep;
-	uint32_t tep;
-	uint32_t extra[3];
+	uint32_t eep;      /* Registeradresse des Ereignisses */
+	uint32_t tep;      /* Registeradresse der Aufgabe */
+	uint32_t extra[3]; /* mit conn_attach() angehängte Endpunkte, für conn_release() gemerkt */
 	uint8_t n_extra;
 	bool used;
 };
 
+/* DRDY -> START, SPIM END -> Zähler, TIMER_A -> GRTC; Bild in chain.h */
 static struct gppi_conn c_drdy, c_end, c_cap;
 
-/* Laufzustand (im IRQ beschrieben) */
+/* Laufzustand: chain_run() setzt ihn, der Blockinterrupt schreibt blk, stop und active */
 static struct {
-	uint8_t mode;
-	uint8_t mask;
-	uint8_t nch;
-	uint32_t target;      /* Blöcke */
-	volatile uint32_t blk;
-	uint32_t store_cap;   /* Rahmen, die in big passen */
-	volatile bool stop;
-	bool active;
+	uint8_t mode;          /* enum chain_mode */
+	uint8_t mask;          /* gespeicherte Kanäle */
+	uint8_t nch;           /* Anzahl der Kanäle in mask */
+	uint32_t target;       /* Blöcke */
+	volatile uint32_t blk; /* fertige Blöcke, zugleich Nummer des laufenden */
+	uint32_t store_cap;    /* Rahmen, die in big passen */
+	volatile bool stop;    /* Abbruch: Blockzuordnung verloren */
+	bool active;           /* false = Blockinterrupt tut nichts */
 } run;
 
+/* Auftrag vom Blockinterrupt an den Prüf-Thread */
 struct work_item {
-	uint32_t j;
-	const uint8_t *src;
+	uint32_t j;         /* Blocknummer oder WORK_FLUSH */
+	const uint8_t *src; /* N_BLOCK Rahmen im DMA-Puffer */
 };
 
 /* Kennung im Feld j: alle Einträge davor sind abgearbeitet */
 #define WORK_FLUSH UINT32_MAX
 
 K_MSGQ_DEFINE(work_q, sizeof(struct work_item), 4, 4);
-static K_SEM_DEFINE(done_sem, 0, 1);
-static K_SEM_DEFINE(idle_sem, 0, 1);
+static K_SEM_DEFINE(done_sem, 0, 1); /* Blockinterrupt -> chain_run: Lauf fertig */
+static K_SEM_DEFINE(idle_sem, 0, 1); /* Prüf-Thread -> chain_run: WORK_FLUSH erreicht */
 
 /* --- TIMER ------------------------------------------------------------ */
 
+/**
+ * @brief TIMER als 32-bit-Ereigniszähler aufsetzen und bei 0 starten.
+ *
+ * @param[in] t TIMER-Instanz
+ * @param[in] cc0 Zählerstand für COMPARE0
+ * @param[in] cc1 Zählerstand für COMPARE1
+ * @param[in] clear1 true = bei COMPARE1 per Short auf 0 zurück (Umlauf über zwei Blöcke)
+ */
 static void timer_counter_setup(NRF_TIMER_Type *t, uint32_t cc0, uint32_t cc1, bool clear1)
 {
 	nrf_timer_task_trigger(t, NRF_TIMER_TASK_STOP);
@@ -127,12 +140,23 @@ static void timer_counter_setup(NRF_TIMER_Type *t, uint32_t cc0, uint32_t cc1, b
 	nrf_timer_task_trigger(t, NRF_TIMER_TASK_START);
 }
 
+/**
+ * @brief Zählerstand lesen. Belegt dafür das CC-Register 5.
+ *
+ * @param[in] t TIMER-Instanz
+ * @return gezählte Ereignisse
+ */
 static uint32_t timer_read(NRF_TIMER_Type *t)
 {
 	nrf_timer_task_trigger(t, nrf_timer_capture_task_get(NRF_TIMER_CC_CHANNEL5));
 	return nrf_timer_cc_get(t, NRF_TIMER_CC_CHANNEL5);
 }
 
+/**
+ * @brief TIMER anhalten, Interrupts und Shorts aus. Der Zählerstand bleibt stehen.
+ *
+ * @param[in] t TIMER-Instanz
+ */
 static void timer_off(NRF_TIMER_Type *t)
 {
 	nrf_timer_int_disable(t, UINT32_MAX);
@@ -142,6 +166,14 @@ static void timer_off(NRF_TIMER_Type *t)
 
 /* --- DPPI über GPPI ----------------------------------------------------- */
 
+/**
+ * @brief DPPI-Verbindung von einem Ereignis zu einer Aufgabe holen, noch gesperrt.
+ *
+ * @param[out] c Verbindung
+ * @param[in] eep Registeradresse des Ereignisses
+ * @param[in] tep Registeradresse der Aufgabe
+ * @return 0 oder negativer Fehler von nrfx
+ */
 static int conn_make(struct gppi_conn *c, uint32_t eep, uint32_t tep)
 {
 	int rc = nrfx_gppi_conn_alloc(eep, tep, &c->h);
@@ -156,6 +188,13 @@ static int conn_make(struct gppi_conn *c, uint32_t eep, uint32_t tep)
 	return 0;
 }
 
+/**
+ * @brief Weiteres Ereignis oder weitere Aufgabe an eine Verbindung hängen.
+ *
+ * @param[in,out] c Verbindung aus conn_make()
+ * @param[in] ep Registeradresse des Ereignisses oder der Aufgabe
+ * @return 0, -ENOMEM bei mehr als 3 zusätzlichen Endpunkten, sonst Fehler von nrfx
+ */
 static int conn_attach(struct gppi_conn *c, uint32_t ep)
 {
 	if (c->n_extra >= ARRAY_SIZE(c->extra)) {
@@ -169,6 +208,13 @@ static int conn_attach(struct gppi_conn *c, uint32_t ep)
 	return rc;
 }
 
+/**
+ * @brief Verbindung sperren, alle Endpunkte lösen und den Kanal freigeben.
+ *
+ * Ohne Wirkung, wenn die Verbindung nicht belegt ist; darf nach halb fertigem Aufbau laufen.
+ *
+ * @param[in,out] c Verbindung
+ */
 static void conn_release(struct gppi_conn *c)
 {
 	if (!c->used) {
@@ -184,11 +230,22 @@ static void conn_release(struct gppi_conn *c)
 
 /* --- Schutzblock ------------------------------------------------------ */
 
+/**
+ * @brief Schutzblock scharf machen: ersten Rahmen mit GUARD_MARK füllen.
+ *
+ * @param[out] g Anfang des Schutzblocks
+ */
 static void guard_mark(uint8_t *g)
 {
 	memset(g, GUARD_MARK, FRAME);
 }
 
+/**
+ * @brief Prüfen, ob die DMA in den Schutzblock geschrieben hat.
+ *
+ * @param[in] g Anfang des Schutzblocks
+ * @return true, wenn das Füllmuster noch steht
+ */
 static bool guard_intact(const uint8_t *g)
 {
 	for (uint32_t i = 0; i < FRAME; i++) {
@@ -201,10 +258,19 @@ static bool guard_intact(const uint8_t *g)
 
 /* --- Blockinterrupt (TIMER_B) ----------------------------------------- */
 
+/**
+ * @brief Blockinterrupt: das N. bzw. 2N. SPIM-END ist da (TIMER_B COMPARE0/1).
+ *
+ * Der einzige Eingriff der CPU in die laufende Kette: Ringzeiger zurücksetzen, Zähler vergleichen,
+ * Anker A1 und A2 protokollieren, Block an den Prüf-Thread geben. Nach dem letzten Block sperrt er
+ * DRDY -> START und weckt chain_run().
+ *
+ * @param[in] arg unbenutzt
+ */
 static void timer_b_isr(const void *arg)
 {
 	ARG_UNUSED(arg);
-	const uint64_t t_isr = k_cycle_get_64();
+	const uint64_t t_isr = k_cycle_get_64(); /* Anker A2, deshalb als Erstes */
 	const bool c0 = nrf_timer_event_check(TIMER_B, NRF_TIMER_EVENT_COMPARE0);
 	const bool c1 = nrf_timer_event_check(TIMER_B, NRF_TIMER_EVENT_COMPARE1);
 
@@ -269,6 +335,7 @@ static void timer_b_isr(const void *arg)
 	} else {
 		res.grtc_err++;
 	}
+	/* Erfassung für den nächsten Block neu scharf machen */
 	(void)z_nrf_grtc_timer_capture_prepare(grtc_ch);
 
 	if (j < CONFIG_ACQTEST_MAX_BLOCKS) {
@@ -297,6 +364,14 @@ static void timer_b_isr(const void *arg)
 
 /* --- Prüf-Thread ------------------------------------------------------- */
 
+/**
+ * @brief Kanäle der Maske aus einem Rahmen in den großen Puffer kopieren.
+ *
+ * Nur im Ring-Modus (linear liegen die Rahmen schon dort). Ist der Puffer voll, bleibt es beim
+ * Prüfen ohne Speichern. Läuft im Prüf-Thread.
+ *
+ * @param[in] fr Rahmen mit ADS_FRAME_BYTES Byte
+ */
 static void store_frame(const uint8_t *fr)
 {
 	if (run.mode != CHAIN_RING || res.stored >= run.store_cap) {
@@ -313,6 +388,15 @@ static void store_frame(const uint8_t *fr)
 	res.stored++;
 }
 
+/**
+ * @brief Prüf-Thread: jeden Rahmen eines Blocks prüfen, Fehler zählen, Kanäle speichern.
+ *
+ * Kooperativ. WORK_FLUSH beantwortet er mit idle_sem, dann sind alle Blöcke davor fertig.
+ *
+ * @param[in] p1 unbenutzt
+ * @param[in] p2 unbenutzt
+ * @param[in] p3 unbenutzt
+ */
 static void worker(void *p1, void *p2, void *p3)
 {
 	ARG_UNUSED(p1);
@@ -364,6 +448,11 @@ K_THREAD_DEFINE(chain_worker, 2048, worker, NULL, NULL, NULL, K_PRIO_COOP(2), 0,
 
 /* --- Auswertung --------------------------------------------------------- */
 
+/**
+ * @brief Blockprotokoll auswerten: Histogramme und Latenz A2 - A1 nach res schreiben.
+ *
+ * Läuft nach dem Abbau der Kette. Ohne gültigen Anker A1 bleiben h_a1, h_lat und h_fit leer.
+ */
 static void evaluate(void)
 {
 	const uint32_t n = MIN(res.blocks, (uint32_t)CONFIG_ACQTEST_MAX_BLOCKS);
@@ -411,6 +500,7 @@ static void evaluate(void)
 
 		double est;
 
+		/* Erst mit vollem Fenster: geglättetes A2 (rec_a2 + est) gegen A1 */
 		if (j + 1u >= CHAIN_FIT_W && as_fit_at(rec_a2, NULL, j, CHAIN_FIT_W, &est)) {
 			double d = (double)(int64_t)(rec_a2[j] - rec_a1[j]) + est - (double)lat0;
 
@@ -442,6 +532,13 @@ int chain_init(void)
 	return 0;
 }
 
+/**
+ * @brief CS vom GPIO an GPIOTE übergeben (B-CS1), Anfangspegel high.
+ *
+ * Pegel setzen danach nur noch die Aufgaben SET und CLR, die chain_build() an DPPI hängt.
+ *
+ * @return 0 oder negativer Fehler von nrfx
+ */
 static int cs_gpiote_on(void)
 {
 	const struct hal_pins *p = hal_bus_pins();
@@ -459,20 +556,33 @@ static int cs_gpiote_on(void)
 	return rc;
 }
 
+/**
+ * @brief CS von GPIOTE lösen.
+ *
+ * hal_bus_polled_mode() muss folgen und setzt CS wieder als GPIO-Ausgang high.
+ */
 static void cs_gpiote_off(void)
 {
 	const struct hal_pins *p = hal_bus_pins();
 
 	nrfx_gpiote_out_task_disable(p->gpiote, p->cs);
 	(void)nrfx_gpiote_pin_uninit(p->gpiote, p->cs);
-	/* hal_bus_polled_mode() setzt CS danach wieder als GPIO-Ausgang high */
 }
 
+/**
+ * @brief Alle DPPI-Verbindungen der Kette anlegen, noch gesperrt (Bild in chain.h).
+ *
+ * Bei einem Fehler bleiben die bis dahin belegten Kanäle stehen; chain_teardown() gibt sie frei.
+ *
+ * @param[in] cfg Einstellungen, benutzt wird die CS-Variante
+ * @return 0 oder negativer Fehler
+ */
 static int chain_build(const struct chain_cfg *cfg)
 {
 	const struct hal_pins *p = hal_bus_pins();
 	int rc;
 
+	/* Beide Blockgrenzen von TIMER_A lösen dieselbe GRTC-Erfassung aus */
 	rc = conn_make(&c_cap, nrf_timer_event_address_get(TIMER_A, NRF_TIMER_EVENT_COMPARE0),
 		       z_nrf_grtc_timer_capture_task_address_get(grtc_ch));
 	rc = rc ? rc : conn_attach(&c_cap,
@@ -487,6 +597,10 @@ static int chain_build(const struct chain_cfg *cfg)
 	rc = rc ? rc : conn_attach(&c_drdy, nrf_timer_task_address_get(TIMER_A, NRF_TIMER_TASK_COUNT));
 	rc = rc ? rc : conn_attach(&c_drdy, nrf_timer_task_address_get(TIMER_C, NRF_TIMER_TASK_COUNT));
 
+	/*
+	 * CS fällt mit demselben DPPI-Ereignis, das den Transfer startet. Ob der Abstand zur
+	 * ersten SCLK-Flanke reicht (t_d(CSSC)), misst T-ACQ-0 am Logikanalysator.
+	 */
 	if (rc == 0 && cfg->cs == CHAIN_CS1) {
 		rc = conn_attach(&c_drdy, nrfx_gpiote_clr_task_address_get(p->gpiote, p->cs));
 		rc = rc ? rc : conn_attach(&c_end, nrfx_gpiote_set_task_address_get(p->gpiote, p->cs));
@@ -494,6 +608,12 @@ static int chain_build(const struct chain_cfg *cfg)
 	return rc;
 }
 
+/**
+ * @brief Kette abbauen: DPPI zuerst, dann Zähler und SPIM23 anhalten, GRTC-Anforderung lösen.
+ *
+ * Auch nach einem unvollständigen Aufbau zulässig. CS und SPIM-Einstellungen setzt chain_run()
+ * danach zurück.
+ */
 static void chain_teardown(void)
 {
 	conn_release(&c_drdy);
@@ -583,6 +703,7 @@ int chain_run(const struct chain_cfg *cfg, uint32_t ms, uint8_t mask)
 	nrf_spim_event_clear(ACQ_SPIM, NRF_SPIM_EVENT_END);
 	nrf_spim_event_clear(ACQ_SPIM, NRF_SPIM_EVENT_STARTED);
 	nrf_spim_enable(ACQ_SPIM);
+	/* Errata-Umgehung 55/69 bleibt den ganzen Lauf gesetzt, siehe errata_reg() in hal_bus.c */
 	*(volatile uint32_t *)((uint8_t *)ACQ_SPIM + 0xC80) = cfg->errata ? 0x82u : 0u;
 	res.ptr_expect[0] = (uint32_t)(uintptr_t)(dma_base + BLK_B);
 	res.ptr_expect[1] = (uint32_t)(uintptr_t)(dma_base + 2u * BLK_B);
@@ -630,10 +751,11 @@ int chain_run(const struct chain_cfg *cfg, uint32_t ms, uint8_t mask)
 		k_busy_wait(ADC_SYNC_PULSE_US);
 		b->sync_set(b, false);
 	}
+	/* Ereignis aus dem gepollten Betrieb löschen, dann die Kette freigeben */
 	*(volatile uint32_t *)p->drdy_evt_addr = 0u;
 	nrfx_gppi_conn_enable(c_drdy.h);
 
-	/* 8. Warten */
+	/* 8. Warten: Solldauer, 3 DRDY-Wartezeiten und 500 ms Reserve */
 	const uint32_t wait_ms = (uint32_t)((uint64_t)want * ADC_BLOCK_US / 1000u) +
 				 3u * ADC_DRDY_TIMEOUT_US / 1000u + 500u;
 
@@ -653,7 +775,7 @@ int chain_run(const struct chain_cfg *cfg, uint32_t ms, uint8_t mask)
 		res.late++;
 	}
 
-	/* Prüf-Thread leerlaufen lassen */
+	/* Prüf-Thread leerlaufen lassen, sonst fehlen die letzten Blöcke in den Zählern */
 	{
 		const struct work_item flush = { .j = WORK_FLUSH, .src = NULL };
 
@@ -719,11 +841,13 @@ bool chain_capture(struct capout_hdr *hdr, struct capout_src *src)
 	src->ring_frames = res.stored;
 	src->start = 0;
 	if (run.mode == CHAIN_LIN) {
+		/* volle ADC-Rahmen: Statuswort, 8 Kanäle, CRC */
 		src->stride = FRAME;
 		for (uint32_t k = 0; k < ADS_CHANNELS; k++) {
 			src->ch_off[k] = (uint8_t)(3u * (1u + k));
 		}
 	} else {
+		/* gepackt von store_frame(): nur die Kanäle der Maske */
 		src->stride = 3u * run.nch;
 		uint8_t off = 0;
 

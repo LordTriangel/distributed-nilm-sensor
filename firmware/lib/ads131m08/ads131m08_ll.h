@@ -21,30 +21,30 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ADS_WORD_BYTES   3u   /* Wortlänge 24 bit (Reset-Wert WLENGTH = 01) */
-#define ADS_FRAME_WORDS 10u   /* Status/Antwort + 8 Kanäle + CRC */
-#define ADS_FRAME_BYTES (ADS_WORD_BYTES * ADS_FRAME_WORDS)
-#define ADS_CHANNELS     8u
+#define ADS_WORD_BYTES   3u /**< Wortlänge 24 bit (Reset-Wert WLENGTH = 01) */
+#define ADS_FRAME_WORDS 10u /**< Status/Antwort + 8 Kanäle + CRC */
+#define ADS_FRAME_BYTES (ADS_WORD_BYTES * ADS_FRAME_WORDS) /**< Länge eines Rahmens, 30 Byte */
+#define ADS_CHANNELS     8u /**< Messkanäle, gezählt ab 0 */
 
 /* Befehle (SBAS950B 8.4.1.3) */
-#define ADS_CMD_NULL    0x0000u
-#define ADS_CMD_RESET   0x0011u
-#define ADS_CMD_STANDBY 0x0022u
-#define ADS_CMD_WAKEUP  0x0033u
-#define ADS_CMD_LOCK    0x0555u
-#define ADS_CMD_UNLOCK  0x0655u
+#define ADS_CMD_NULL    0x0000u /**< nichts tun; Antwort ist das Statuswort */
+#define ADS_CMD_RESET   0x0011u /**< Neustart, Antwort ADS_RESET_ACK */
+#define ADS_CMD_STANDBY 0x0022u /**< Wandlung anhalten, Strom sparen */
+#define ADS_CMD_WAKEUP  0x0033u /**< STANDBY verlassen */
+#define ADS_CMD_LOCK    0x0555u /**< Register gegen Schreiben sperren */
+#define ADS_CMD_UNLOCK  0x0655u /**< Sperre aufheben */
 
-/* Antwort auf RESET [belegt, SBAS950B 8.6: "FF28h"; Einheit 01: 0xFF28] */
+/** Antwort auf RESET [belegt, SBAS950B 8.6: "FF28h"; Einheit 01: 0xFF28] */
 #define ADS_RESET_ACK   0xFF28u
 
 /* Register und Reset-Werte [belegt, SBAS950B 8.6] */
-#define ADS_REG_ID      0x00u /* 0x28xx, CHANCNT (Bits 11:8) = 8 */
-#define ADS_REG_STATUS  0x01u /* 0x0500 */
-#define ADS_REG_MODE    0x02u /* 0x0510 */
-#define ADS_REG_CLOCK   0x03u /* 0xFF0E */
-#define ADS_REG_GAIN1   0x04u /* 0x0000, PGA CH0..CH3 */
-#define ADS_REG_GAIN2   0x05u /* 0x0000, PGA CH4..CH7 */
-#define ADS_REG_CFG     0x06u /* 0x0600 */
+#define ADS_REG_ID      0x00u /**< 0x28xx, CHANCNT (Bits 11:8) = 8 */
+#define ADS_REG_STATUS  0x01u /**< 0x0500 */
+#define ADS_REG_MODE    0x02u /**< 0x0510 */
+#define ADS_REG_CLOCK   0x03u /**< 0xFF0E */
+#define ADS_REG_GAIN1   0x04u /**< 0x0000, PGA CH0..CH3 */
+#define ADS_REG_GAIN2   0x05u /**< 0x0000, PGA CH4..CH7 */
+#define ADS_REG_CFG     0x06u /**< 0x0600 */
 
 /*
  * Je Kanal fünf Register ab 0x09: CHn_CFG, OCAL_MSB, OCAL_LSB, GCAL_MSB,
@@ -65,17 +65,17 @@
 #define ADS_RESET_MODE   0x0510u
 #define ADS_RESET_CLOCK  0xFF0Eu
 #define ADS_RESET_GAIN1  0x0000u
-#define ADS_RESET_CFG    0x0600u  /* [belegt, Registerdump Einheit 01] */
-#define ADS_RESET_CH_CFG 0x0000u  /* [belegt, Registerdump Einheit 01, reg 0x09] */
+#define ADS_RESET_CFG    0x0600u /**< [belegt, Registerdump Einheit 01] */
+#define ADS_RESET_CH_CFG 0x0000u /**< [belegt, Registerdump Einheit 01, reg 0x09] */
 
-/* STATUS-Bits */
-#define ADS_STATUS_LOCK     (1u << 15)
-#define ADS_STATUS_F_RESYNC (1u << 14)
-#define ADS_STATUS_REG_MAP  (1u << 13)
-#define ADS_STATUS_CRC_ERR  (1u << 12)
+/* STATUS-Bits; stehen auch in Wort 0 jedes Rahmens, ausgewertet von ads_frame_check() */
+#define ADS_STATUS_LOCK     (1u << 15) /**< Register gesperrt */
+#define ADS_STATUS_F_RESYNC (1u << 14) /**< Wandlung wurde neu synchronisiert */
+#define ADS_STATUS_REG_MAP  (1u << 13) /**< Registerinhalt geändert */
+#define ADS_STATUS_CRC_ERR  (1u << 12) /**< Eingangs-CRC war falsch */
 #define ADS_STATUS_CRC_TYPE (1u << 11)
-#define ADS_STATUS_RESET    (1u << 10)
-#define ADS_STATUS_DRDY_MSK 0x00FFu
+#define ADS_STATUS_RESET    (1u << 10) /**< ADC hat neu gestartet */
+#define ADS_STATUS_DRDY_MSK 0x00FFu    /**< je Kanal ein Bit: neuer Wert liegt vor */
 
 /*
  * MODE-Bits (Reset 0x0510: RESET = 1, WLENGTH = 01, TIMEOUT = 1).
@@ -83,14 +83,14 @@
  * TIMEOUT 4, DRDY_SEL 3:2, DRDY_HiZ 1, DRDY_FMT 0 [belegt laut Plan 4.3:
  * am 30.11.2026 gegen SBAS950B S. 53 geprüft]. Erprobt ist nur 0x0110.
  */
-#define ADS_MODE_REG_CRC_EN (1u << 13)
-#define ADS_MODE_RX_CRC_EN  (1u << 12)
-#define ADS_MODE_CRC_TYPE   (1u << 11) /* 0 = CCITT (bleibt 0) */
-#define ADS_MODE_RESET      (1u << 10)
-#define ADS_MODE_WLEN_24    (1u << 8)
-#define ADS_MODE_TIMEOUT    (1u << 4)
-/* Startwert der Bring-Up: wie Reset, aber RESET-Bit gelöscht [belegt, Einheit 01] */
-#define ADS_MODE_BRINGUP    (ADS_MODE_WLEN_24 | ADS_MODE_TIMEOUT) /* 0x0110 */
+#define ADS_MODE_REG_CRC_EN (1u << 13) /**< CRC über die Register einschalten */
+#define ADS_MODE_RX_CRC_EN  (1u << 12) /**< Eingangs-CRC verlangen */
+#define ADS_MODE_CRC_TYPE   (1u << 11) /**< 0 = CCITT (bleibt 0) */
+#define ADS_MODE_RESET      (1u << 10) /**< 0 schreiben löscht die Reset-Anzeige */
+#define ADS_MODE_WLEN_24    (1u << 8)  /**< Wortlänge 24 bit */
+#define ADS_MODE_TIMEOUT    (1u << 4)  /**< SPI-Zeitüberwachung des ADC */
+/** Startwert der Bring-Up: wie Reset, aber RESET-Bit gelöscht [belegt, Einheit 01] */
+#define ADS_MODE_BRINGUP    (ADS_MODE_WLEN_24 | ADS_MODE_TIMEOUT) /**< 0x0110 */
 
 /*
  * CLOCK-Bits: 15:8 CH7_EN..CH0_EN, 7 XTAL_DIS, 6 EXTREF_EN, 4:2 OSR, 1:0 PWR,
@@ -112,7 +112,7 @@
 #define ADS_CLOCK_PWR_LP    1u
 #define ADS_CLOCK_PWR_HR    2u
 #define ADS_CLOCK_BRINGUP   (ADS_CLOCK_CH_ALL | ADS_CLOCK_XTAL_DIS | \
-			     ADS_CLOCK_OSR_1024 | ADS_CLOCK_PWR_HR) /* 0xFF8E */
+			     ADS_CLOCK_OSR_1024 | ADS_CLOCK_PWR_HR) /**< 0xFF8E */
 
 /*
  * GAIN1/GAIN2: je Kanal 3 bit im Abstand 4, PGAGAIN0 = Bits 2:0, PGAGAIN1 =
@@ -120,6 +120,7 @@
  * PGAGAIN2 = 10:8, PGAGAIN3 = 14:12, GAIN2 für CH4..CH7 [prüfen, SBAS950B
  * 8.6]. Kode 0..7 = Gain 1, 2, 4 ... 128 [belegt, ebd. ADS131M02_GAIN_1..128].
  */
+/** Bitlage des Gain-Felds von Kanal ch in GAIN1 (CH0 bis CH3) oder GAIN2 (CH4 bis CH7) */
 #define ADS_GAIN_FIELD_POS(ch) (4u * ((ch) % 4u))
 
 /* CFG: Bit 8 GC_EN [belegt, Einheit 01: 0x0700 = GC_EN], 12:9 GC_DLY [belegt,
@@ -142,7 +143,7 @@
  * 15:8 von *_LSB; OCAL vorzeichenbehaftet, GCAL vorzeichenlos mit
  * 0x800000 = Faktor 1 [prüfen, SBAS950B 8.6; Reset GCAL_MSB = 0x8000 passt].
  */
-#define ADS_GCAL_UNITY 0x800000u
+#define ADS_GCAL_UNITY 0x800000u /**< GCAL für Faktor 1 */
 
 /**
  * @brief Befehlswort RREG (Register lesen) bilden: 101a aaaa annn nnnn.
@@ -314,13 +315,13 @@ static inline void ads_cal24_split(uint32_t v24, uint16_t *msb, uint16_t *lsb)
  * Rahmenprüfung für den Messbetrieb. Ist das Ausgangs-CRC falsch, wird nur
  * ADS_CHK_CRC gemeldet (Statuswort und Werte sind dann nicht verlässlich).
  */
-#define ADS_CHK_CRC     (1u << 0) /* Ausgangs-CRC falsch */
-#define ADS_CHK_RESET   (1u << 1) /* STATUS.RESET: ADC hat neu gestartet */
-#define ADS_CHK_RX_CRC  (1u << 2) /* STATUS.CRC_ERR: Eingangs-CRC falsch */
-#define ADS_CHK_RESYNC  (1u << 3) /* STATUS.F_RESYNC */
-#define ADS_CHK_REG_MAP (1u << 4) /* STATUS.REG_MAP: Registerinhalt geändert */
-#define ADS_CHK_DRDY    (1u << 5) /* nicht alle freigegebenen Kanäle neu */
-#define ADS_CHK_CLIP    (1u << 6) /* ein Kanal am Rand des 24-bit-Bereichs */
+#define ADS_CHK_CRC     (1u << 0) /**< Ausgangs-CRC falsch */
+#define ADS_CHK_RESET   (1u << 1) /**< STATUS.RESET: ADC hat neu gestartet */
+#define ADS_CHK_RX_CRC  (1u << 2) /**< STATUS.CRC_ERR: Eingangs-CRC falsch */
+#define ADS_CHK_RESYNC  (1u << 3) /**< STATUS.F_RESYNC */
+#define ADS_CHK_REG_MAP (1u << 4) /**< STATUS.REG_MAP: Registerinhalt geändert */
+#define ADS_CHK_DRDY    (1u << 5) /**< nicht alle freigegebenen Kanäle neu */
+#define ADS_CHK_CLIP    (1u << 6) /**< ein Kanal am Rand des 24-bit-Bereichs */
 
 /**
  * @brief Empfangenen Rahmen im Messbetrieb prüfen: CRC, Statusbits, Übersteuerung.
@@ -334,7 +335,7 @@ static inline void ads_cal24_split(uint32_t v24, uint16_t *msb, uint16_t *lsb)
  */
 uint32_t ads_frame_check(const uint8_t frame[ADS_FRAME_BYTES], uint8_t ch_mask);
 
-/* 1 LSB in Nanovolt bei Gain 1: 1,2 V / 2^23 = 143,05 nV */
+/** 1 LSB in Nanovolt bei Gain 1: 1,2 V / 2^23 = 143,05 nV */
 #define ADS_LSB_NV_GAIN1 143.0511474609375
 
 #endif /* ADS131M08_LL_H */

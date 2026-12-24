@@ -7,6 +7,9 @@
  * Auf Einheit 01 sind OLED und Taster noch nicht bestückt. Fehlt das OLED,
  * bleibt es beim I2C-Fehler und die Anzeige aus.
  *
+ * Tasten kommen als Input-Ereignis über key_q in den ui-Thread; dort laufen
+ * Tastenlogik (ui_core), Zeichnen und I2C.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -45,10 +48,11 @@ BUILD_ASSERT(OLED_W / 8u == UI_COLS);
 static const struct device *const i2c = DEVICE_DT_GET(DT_NODELABEL(i2c22));
 static const struct device *const vdd = DEVICE_DT_GET(DT_NODELABEL(oled_vdd));
 
+/* Tastenereignis für den ui-Thread */
 struct key_msg {
-	uint8_t key;
-	bool down;
-	int64_t t_ms;
+	uint8_t key;  /* enum ui_key */
+	bool down;    /* true = gedrückt */
+	int64_t t_ms; /* Zeitpunkt, k_uptime_get() */
 };
 K_MSGQ_DEFINE(key_q, sizeof(struct key_msg), 8, 8);
 

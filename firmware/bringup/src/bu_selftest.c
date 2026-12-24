@@ -13,15 +13,27 @@
 #include "ads131m08_ll.h"
 #include "bu.h"
 
+/* Ergebnis einer Prüfung; zugleich Index in res_txt und tally.n */
 enum res { PASS, FAIL, SKIP, INFO };
 static const char *const res_txt[] = { "PASS", "FAIL", "SKIP", "INFO" };
 
 static const struct device *const i2c = DEVICE_DT_GET(DT_NODELABEL(i2c22));
 
+/* Anzahl der Prüfungen je Ergebnis */
 struct tally {
-	int n[4];
+	int n[4]; /* Index enum res */
 };
 
+/**
+ * @brief Ergebniszeile einer Prüfung ausgeben und mitzählen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in,out] t Zähler je Ergebnis
+ * @param[in] id Nummer der Prüfung, z. B. "A3"
+ * @param[in] r Ergebnis
+ * @param[in] what was geprüft wurde
+ * @param[in] detail Messwert oder Grund
+ */
 static void report(const struct shell *sh, struct tally *t, const char *id, enum res r,
 		   const char *what, const char *detail)
 {
@@ -29,6 +41,13 @@ static void report(const struct shell *sh, struct tally *t, const char *id, enum
 	shell_print(sh, "%-4s %-4s %-44s %s", id, res_txt[r], what, detail);
 }
 
+/**
+ * @brief Gemessene Periode gegen den Sollwert prüfen, ±1 %.
+ *
+ * @param[in] meas gemessen in ns
+ * @param[in] soll Sollwert in ns
+ * @return true, wenn innerhalb der Toleranz
+ */
 static bool period_ok(uint32_t meas, uint32_t soll)
 {
 	uint32_t tol = soll / 100; /* ±1 % */
@@ -36,6 +55,13 @@ static bool period_ok(uint32_t meas, uint32_t soll)
 	return meas + tol >= soll && meas <= soll + tol;
 }
 
+/**
+ * @brief Auf einen Tastendruck warten (Abfrage alle 10 ms).
+ *
+ * @param[in] name Signalname, "btn_next" oder "btn_ok"
+ * @param[in] ms höchste Wartezeit in ms
+ * @return true, wenn gedrückt
+ */
 static bool wait_button(const char *name, uint32_t ms)
 {
 	int64_t end = k_uptime_get() + ms;
@@ -65,6 +91,17 @@ int bu_oled_probe(void)
 	return i2c_write(i2c, display_off, sizeof(display_off), 0x3C);
 }
 
+/**
+ * @brief `bu all [i]`: Prüfungen A1 bis A12 nacheinander ausführen (Plan, Abschnitt 4).
+ *
+ * Spätere Prüfungen bauen auf früheren auf: clk (A2) und spi (A6) entscheiden, was SKIP wird. A5
+ * löscht mit dem Reset alle Register; erst A8 konfiguriert den ADC (bu_ads_configure).
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente mit Kommando
+ * @param[in] argv ein beliebiges Argument (üblich "i") schaltet die Taster-Prüfung A11 ein
+ * @return 0 oder -EIO, wenn mindestens eine Prüfung FAIL ergab
+ */
 static int cmd_all(const struct shell *sh, size_t argc, char **argv)
 {
 	struct tally t = { 0 };
@@ -231,6 +268,14 @@ static int cmd_all(const struct shell *sh, size_t argc, char **argv)
 }
 SHELL_SUBCMD_ADD((bu), all, NULL, "bu all [i]: alle Prüfungen (i = mit Tastern)", cmd_all, 1, 1);
 
+/**
+ * @brief `bu oled`: OLED versorgen und an 0x3C abfragen; die Versorgung bleibt an.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv unbenutzt
+ * @return immer 0, das Ergebnis steht in der Ausgabe
+ */
 static int cmd_oled(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);

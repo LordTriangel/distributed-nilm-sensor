@@ -1,5 +1,7 @@
 /*
- * Busschicht Stufe A: Zephyr-SPI + GPIO (Softwareplan 4.4).
+ * Busschicht Stufe A: Zephyr-SPI + GPIO (Softwareplan 4.4). acq legt sie an
+ * und liest im Erfassungsthread die Zeit der DRDY-Flanke; alles andere läuft
+ * über adc_bus. Flanken zählt und stempelt der GPIO-Interrupt.
  *
  * SPDX-License-Identifier: MIT
  */

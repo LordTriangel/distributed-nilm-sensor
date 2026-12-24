@@ -52,9 +52,11 @@ static K_SEM_DEFINE(wake, 0, 1);
 static K_SEM_DEFINE(resp_sem, 0, 1);
 static K_SEM_DEFINE(radio_off_sem, 0, 1);
 
+/* Zustand und Aufträge zwischen den Threads; attached setzt nur der Rückruf on_state() */
 static atomic_t attached, radio_on, provisioned, req_status, req_sync;
-static atomic_t gen;
+static atomic_t gen; /* Nummer des laufenden Austauschs */
 
+/* ab hier nur im net-Thread (nach net_start()) */
 static struct cfg cfg;
 static uint32_t cfg_seen;
 static struct net_plan plan;
@@ -64,6 +66,7 @@ static struct tsync ts;           /* nur unter der OpenThread-Sperre */
 /* Zustand und Zähler; die Werte aus OpenThread und tsync ergänzt net_info_get() */
 static struct net_info st = { .rloc16 = 0xFFFE, .parent_rloc16 = 0xFFFE, .rssi_dbm = 127 };
 
+/* Letzte Antwort: on_response() schreibt, der net-Thread liest nach resp_sem */
 static struct {
 	otCoapCode code;
 	otError err;
@@ -258,9 +261,14 @@ static int exchange(otCoapCode method, const char *path, const char *query, cons
 	uintptr_t g;
 	otMessage *m;
 
+	/*
+	 * Neue Nummer und Semaphor unter der Sperre setzen: on_response() läuft unter derselben
+	 * Sperre, also kann keine alte Antwort dazwischen das frisch geleerte Semaphor geben.
+	 */
 	openthread_mutex_lock();
 	g = (uintptr_t)(atomic_inc(&gen) + 1);
 	k_sem_reset(&resp_sem);
+	/* die Antwort wartet beim Parent, bis die Einheit fragt; zurück stellt connected_step() */
 	(void)otLinkSetPollPeriod(ot, cfg.op.poll_active_ms);
 	m = server_addr(&mi.mPeerAddr) ? otCoapNewMessage(ot, NULL) : NULL;
 	if (m != NULL) {
@@ -280,7 +288,7 @@ static int exchange(otCoapCode method, const char *path, const char *query, cons
 		return -EIO;
 	}
 	if (k_sem_take(&resp_sem, K_MSEC(EXCHANGE_MS)) != 0 || resp.err != OT_ERROR_NONE) {
-		(void)atomic_inc(&gen);
+		(void)atomic_inc(&gen); /* eine noch eintreffende Antwort ist damit veraltet */
 		st.tx_timeout++;
 		return -ETIMEDOUT;
 	}
@@ -323,6 +331,7 @@ static enum net_result post(const char *path, const uint8_t *payload, int len, s
 		return err == -EIO ? NET_LATER : NET_NO_ANSWER;
 	}
 	r = code_result();
+	/* 2.xx ohne lesbare Quittung: nicht als gespeichert werten, später noch einmal */
 	if (r == NET_OK && nilm_ack_decode(resp.buf, resp.len, ack) != NILM_PROTO_OK) {
 		r = NET_LATER;
 	}
@@ -644,7 +653,7 @@ static bool start_thread_stack(void)
 	if (!has_dataset() || cfg.unit.unit_id == 0u) {
 		return false;
 	}
-	/* setzt Link-Modus, Datensatz und schaltet IPv6 und Thread ein */
+	/* openthread_run() setzt Link-Modus, Datensatz und schaltet IPv6 und Thread ein */
 	if (openthread_run() != 0) {
 		return false;
 	}
@@ -886,6 +895,7 @@ void net_radio(bool on, uint32_t timeout_ms)
 		return;
 	}
 	if (st.state == NET_ST_RUN) {
+		/* auf die nächste Quittung warten, höchstens timeout_ms */
 		uint32_t ok = st.tx_ok;
 		int64_t end = k_uptime_get() + timeout_ms;
 

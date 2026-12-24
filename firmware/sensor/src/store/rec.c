@@ -21,10 +21,11 @@ LOG_MODULE_REGISTER(rec, LOG_LEVEL_INF);
 
 enum rec_what { REC_EVENT, REC_RMS, REC_FLUSH };
 
+/* Auftrag in der Warteschlange */
 struct rec_item {
-	uint8_t what;
-	uint8_t mask;
-	struct det_slot *slot;
+	uint8_t what;          /* enum rec_what, wählt das Glied der Union */
+	uint8_t mask;          /* nur REC_RMS: freigegebene Kanäle */
+	struct det_slot *slot; /* nur REC_EVENT: Rohdatenfenster oder NULL */
 	union {
 		struct nilm_event ev;
 		struct {
@@ -48,6 +49,7 @@ static void put(const struct rec_item *it)
 	if (k_msgq_put(&rec_q, it, K_NO_WAIT) != 0) {
 		(void)atomic_inc(&dropped);
 		if (it->slot != NULL) {
+			/* sonst bliebe das Fenster für det für immer belegt */
 			it->slot->state = DET_SLOT_FREE;
 		}
 	}

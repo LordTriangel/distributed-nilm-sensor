@@ -1,5 +1,6 @@
 /*
  * Statusmeldung aus den Ständen aller Module zusammenstellen (FORMAT.md 6).
+ * Aufgerufen nur von net im net-Thread.
  *
  * SPDX-License-Identifier: MIT
  */

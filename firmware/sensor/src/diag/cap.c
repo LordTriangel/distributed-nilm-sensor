@@ -10,7 +10,9 @@
  *
  * Unterschied zur Bring-Up: Die Rahmen kommen nicht aus einer eigenen
  * Leseschleife, sondern aus acq_block (cap_feed() im Verbraucher-Thread).
- * Damit misst cap genau die Daten, die später det bekommt.
+ * Damit misst cap genau die Daten, die auch det bekommt.
+ *
+ * Die Kommandos laufen im Shell-Thread, cap_feed() im det-Thread.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -31,6 +33,7 @@
 #define CAP_RMS_MAX_MS  10000u /* Quadratsumme in int64 bleibt auch bei Vollausschlag gültig */
 #define CAP_LSB_FV      ((uint32_t)(ADS_LSB_NV_GAIN1 * 1000000.0)) /* Gain 1 (adc_config_default) */
 
+/* Ablauf: ohne Auftrag, Grundlinie vor einer Auslösung, Mitschnitt, Effektivwert */
 enum cap_phase { CAP_IDLE, CAP_BASELINE, CAP_RUN, CAP_RMS };
 
 static uint8_t cap_buf[CAP_BUF_BYTES] __aligned(4);

@@ -15,6 +15,12 @@
 
 static const struct device *const charger = DEVICE_DT_GET(DT_NODELABEL(pmic_charger));
 
+/**
+ * @brief Sensorwert in Tausendstel seiner Einheit umrechnen.
+ *
+ * @param[in] v Wert des Sensortreibers (val1 ganze, val2 Millionstel)
+ * @return z. B. mV bei einer Spannung in V
+ */
 static int32_t to_milli(const struct sensor_value *v)
 {
 	return v->val1 * 1000 + v->val2 / 1000;
@@ -43,6 +49,14 @@ int bu_power_read(int32_t *vbat_mv, int32_t *ibat_ua, int32_t *temp_dc, int32_t 
 	return 0;
 }
 
+/**
+ * @brief `bu power`: Akkuspannung, Strom, Temperatur und Ladestatus zeigen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv unbenutzt
+ * @return 0 oder Fehler von bu_power_read()
+ */
 static int cmd_power(const struct shell *sh, size_t argc, char **argv)
 {
 	int32_t mv, ua, dc, st;

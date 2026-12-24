@@ -30,7 +30,10 @@ LOG_MODULE_REGISTER(store, LOG_LEVEL_INF);
 #define ACK_SAVE_MS      60000
 #define SETTINGS_KEY     "nilm_st/ack"
 
-/* Festgelegte Bytefolge im Flash, unabhängig von Änderungen an nilm_proto.h */
+/*
+ * Festgelegte Bytefolge im Flash, unabhängig von Änderungen an nilm_proto.h.
+ * Nummer und boot_id stehen im Kopf des Rings (ring_hdr).
+ */
 struct ev_rec {
 	uint64_t t_start_us;
 	uint32_t i_peak_ma;
@@ -40,6 +43,7 @@ struct ev_rec {
 } __packed;
 BUILD_ASSERT(sizeof(struct ev_rec) == 28); /* mit ring_hdr 40 Byte je Event (Plan 4.7) */
 
+/* Kopf einer RMS-Reihe; dahinter die Werte wie in nilm_rms.values */
 struct rms_rec {
 	uint64_t t_last_us;
 	uint16_t interval_ms;
@@ -47,6 +51,7 @@ struct rms_rec {
 	uint8_t ch_mask;
 } __packed;
 
+/* Kopf eines Rohdatenfensters; dahinter n_samples Werte zu 3 Byte, int24 Little-Endian */
 struct raw_rec {
 	uint64_t t_first_us;
 	float lsb_na;
@@ -55,6 +60,7 @@ struct raw_rec {
 	uint8_t rsv;
 } __packed;
 
+/* Inhalt des Schlüssels SETTINGS_KEY; andere Länge = anderer Aufbau, dann gilt alles als 0 */
 static struct {
 	uint32_t ack[STORE_KINDS];
 	uint32_t status_seq;
@@ -66,8 +72,8 @@ static struct flash_sector ev_sectors[EV_SECTORS], rms_sectors[RMS_SECTORS],
 	raw_sectors[RAW_SECTORS];
 static uint32_t boot;
 static uint32_t write_errors;
-static int64_t saved_at;
-static bool ready;
+static int64_t saved_at; /* letztes Sichern, ms */
+static bool ready;       /* alle drei Ringe sind offen */
 
 /**
  * @brief Rückruf der Settings: gesicherten Quittungsstand lesen.
@@ -317,10 +323,14 @@ int store_raw_read(uint32_t raw_id, uint16_t offset, uint16_t count, int32_t *sa
 {
 	struct ring *r = &rings[STORE_RAW];
 	struct ring_entry e = { 0 };
-	uint8_t buf[3 * 16];
+	uint8_t buf[3 * 16]; /* stückweise lesen, der Stack des Aufrufers ist klein */
 	int err;
 
 	k_mutex_lock(&lock, K_FOREVER);
+	/*
+	 * Bei jedem Stück neu suchen statt sich die Fundstelle zu merken: Zwischen zwei Aufrufen
+	 * liegt ein Funkaustausch, und rec kann den Sektor inzwischen überschrieben haben.
+	 */
 	err = ready ? ring_next(r, &e) : -ENODEV;
 	if (!err && e.hdr.seq != raw_id) {
 		err = -ENOENT;
@@ -353,6 +363,7 @@ void store_ack(enum store_kind kind, uint32_t seq)
 	if (ready) {
 		bool can_free = ring_ack(&rings[kind], seq);
 
+		/* erst sichern, dann löschen, siehe Dateikopf */
 		if (can_free || k_uptime_get() - saved_at >= ACK_SAVE_MS) {
 			save();
 		}
@@ -368,6 +379,7 @@ uint32_t store_status_seq_next(void)
 	uint32_t seq;
 
 	k_mutex_lock(&lock, K_FOREVER);
+	/* sofort sichern: Statusmeldungen liegen in keinem Ring, aus dem die Nummer hervorginge */
 	seq = ++saved.status_seq;
 	save();
 	k_mutex_unlock(&lock);

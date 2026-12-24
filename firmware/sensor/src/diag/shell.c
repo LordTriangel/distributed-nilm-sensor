@@ -1,6 +1,7 @@
 /*
  * Labor-Build: Shell-Kommandos für cfg, cal, det, store, net und pwr
- * (Softwareplan 4.6, 4.11).
+ * (Softwareplan 4.6, 4.11). Alles läuft im Shell-Thread; die Module werden
+ * nur über ihre öffentlichen Funktionen benutzt.
  *
  * SPDX-License-Identifier: MIT
  */

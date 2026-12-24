@@ -20,6 +20,7 @@ ZTEST(ads_ll, test_crc_check_value)
 	zassert_equal(ads_crc16(s, 9, 0xFFFF), 0x29B1);
 }
 
+/* Adresse in Bits 12:7, Anzahl - 1 in Bits 6:0; 0x3E prüft das oberste Adressbit */
 ZTEST(ads_ll, test_cmd_encoding)
 {
 	zassert_equal(ads_cmd_rreg(ADS_REG_ID, 1), 0xA000);
@@ -30,6 +31,7 @@ ZTEST(ads_ll, test_cmd_encoding)
 	zassert_equal(ads_cmd_rreg(0x3E, 1), 0xBF00);
 }
 
+/* Aus Einzelbits gebildete Startwerte gegen die auf Einheit 01 erprobten Zahlen */
 ZTEST(ads_ll, test_register_values)
 {
 	zassert_equal(ADS_MODE_BRINGUP, 0x0110);
@@ -40,6 +42,7 @@ ZTEST(ads_ll, test_register_values)
 	zassert_equal(ADS_RESET_MODE & ~ADS_MODE_RESET, ADS_MODE_BRINGUP);
 }
 
+/* 16-bit-Worte stehen linksbündig im 24-bit-Wort, der Rest des Rahmens ist 0 */
 ZTEST(ads_ll, test_frame_build)
 {
 	uint8_t f[ADS_FRAME_BYTES];
@@ -71,6 +74,7 @@ ZTEST(ads_ll, test_channel_sign)
 	zassert_equal(ads_channel(f, 3), 0);
 }
 
+/* CRC über Wort 0 bis 8 (27 Byte); ein gekipptes Bit muss auffallen */
 ZTEST(ads_ll, test_frame_crc)
 {
 	uint8_t f[ADS_FRAME_BYTES];

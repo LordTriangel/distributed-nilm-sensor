@@ -1,7 +1,8 @@
 /*
  * Sendeplanung (Softwareplan 4.8) ohne Zephyr und ohne Netz: Was ist als
  * Nächstes dran, und wann wird die nächste Entscheidung fällig? net führt
- * immer genau einen Austausch aus und fragt danach wieder.
+ * immer genau einen Austausch aus und fragt danach wieder. Läuft im
+ * net-Thread, ohne Sperre.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -14,43 +15,48 @@
 
 #include "proto/nilm_proto.h"
 
-#define NET_EV_BUNDLE 14u  /* Events je Nachricht (Plan 4.8); 15 passen */
+#define NET_EV_BUNDLE 14u  /**< Events je Nachricht (Plan 4.8); 15 passen */
 
+/** Aufgabe für net. Die Rangfolge steht in net_plan_next(). */
 enum net_action {
-	NET_WAIT = 0,   /* nichts fällig, *wait_ms warten */
-	NET_STATUS,
-	NET_CONFIG,
-	NET_EVENTS,
-	NET_SYNC,
-	NET_RMS,
-	NET_RAW,
+	NET_WAIT = 0, /**< nichts fällig, *wait_ms warten */
+	NET_STATUS,   /**< Statusmeldung (POST s) */
+	NET_CONFIG,   /**< Konfiguration holen (GET c) */
+	NET_EVENTS,   /**< Events (POST e) */
+	NET_SYNC,     /**< Zeitabgleich (UDP 5690) */
+	NET_RMS,      /**< Effektivwerte (POST r) */
+	NET_RAW,      /**< Stück eines Rohdatenfensters (POST w) */
 };
 
+/** Ausgang eines Austauschs, Eingabe für net_plan_done(). */
 enum net_result {
-	NET_OK = 0,
-	NET_NO_ANSWER,  /* Zeitüberschreitung: sofort wiederholen, nie verwerfen */
-	NET_REJECTED,   /* 4.xx: nach NET_REJECT_MAX Versuchen verwerfen */
-	NET_LATER,      /* 5.xx oder Quittung ohne Fortschritt: nach NET_LATER_MS wieder */
+	NET_OK = 0,    /**< quittiert oder nichts zu tun */
+	NET_NO_ANSWER, /**< Zeitüberschreitung: sofort wiederholen, nie verwerfen */
+	NET_REJECTED,  /**< 4.xx: nach NET_REJECT_MAX Versuchen verwerfen */
+	NET_LATER,     /**< 5.xx oder Quittung ohne Fortschritt: nach NET_LATER_MS wieder */
 };
 
-#define NET_REJECT_MAX 3u
-#define NET_LATER_MS   10000u
+#define NET_REJECT_MAX 3u     /**< Ablehnungen, nach denen eine Nachricht verworfen wird */
+#define NET_LATER_MS   10000u /**< Sendepause nach NET_LATER in ms */
 
+/** Abstände aus der Konfiguration in ms und größte Nutzlast in Byte. */
 struct net_plan_cfg {
 	uint32_t bundle_ms, sync_ms, status_ms;
 	uint16_t max_payload;
 };
 
+/** Zustand der Sendeplanung. Zeiten in ms wie k_uptime_get(). */
 struct net_plan {
 	/* Bestand, vor jeder Entscheidung vom Aufrufer gesetzt */
 	uint32_t pending_ev, pending_rms, pending_raw;
 	/* Anforderungen, bis zur Erledigung gesetzt */
 	bool want_status, want_sync, want_config, want_send;
 	/* intern */
-	bool ev_waiting;
+	bool ev_waiting;      /**< es warten Events, ev_since gilt */
+	/** Beginn der Bündelzeit, nächste Termine, Ende einer Sendepause (NET_LATER) */
 	int64_t ev_since, next_sync, next_status, hold_until;
-	uint8_t rejects;
-	enum net_action last;
+	uint8_t rejects;      /**< Ablehnungen der aktuellen Aufgabe in Folge */
+	enum net_action last; /**< zuletzt gewählte Aufgabe, zu ihr gehört rejects */
 };
 
 /**

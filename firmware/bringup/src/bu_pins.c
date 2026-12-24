@@ -30,18 +30,20 @@ static const struct gpio_dt_spec led_g = GPIO_DT_SPEC_GET(DT_NODELABEL(green_led
 static const struct gpio_dt_spec led_b = GPIO_DT_SPEC_GET(DT_NODELABEL(blue_led), gpios);
 
 static const struct device *const oled_vdd = DEVICE_DT_GET(DT_NODELABEL(oled_vdd));
-static bool oled_on;
+static bool oled_on; /* zuletzt gesetzt; verhindert doppeltes Ein- oder Ausschalten */
 
 enum dir { OUT, IN };
 
+/* Ein Signal der Platine */
 struct sig {
-	const char *name;
+	const char *name;  /* Name in der Shell */
 	const struct gpio_dt_spec *spec;
 	enum dir dir;
 	const char *pad;   /* XIAO-Pad */
 	const char *net;   /* Netz und Messpunkt */
 };
 
+/* oled_en fehlt hier: P3.04 gehört dem Reglertreiber, siehe bu_oled_power() */
 static const struct sig sigs[] = {
 	{ "clk_en",   &bu_clk_en, OUT, "D12 (U1.16)", "MCU_CLK_EN -> R16 -> ADC_CLK_EN, TP16" },
 	{ "sync",     &bu_sync,   OUT, "D16 (U1.20)", "ADC_SYNC_RST_N, TP14, R4" },
@@ -55,6 +57,12 @@ static const struct sig sigs[] = {
 	{ "led_b",    &led_b,     OUT, "Modul",       "RGB-LED blau (P1.23)" },
 };
 
+/**
+ * @brief Signal in der Tabelle suchen.
+ *
+ * @param[in] name Name in der Shell
+ * @return Eintrag oder NULL
+ */
 static const struct sig *find(const char *name)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(sigs); i++) {
@@ -141,7 +149,13 @@ int bu_pins_init(void)
 
 /* --- Blinken für Messungen am Testpunkt --- */
 
-static const struct sig *blink_sig;
+static const struct sig *blink_sig; /* gerade getaktetes Signal, NULL = keins */
+
+/**
+ * @brief Ablauf von blink_timer: Pegel umschalten. Läuft im Interrupt.
+ *
+ * @param[in] t unbenutzt
+ */
 static void blink_fn(struct k_timer *t)
 {
 	ARG_UNUSED(t);
@@ -153,6 +167,14 @@ K_TIMER_DEFINE(blink_timer, blink_fn, NULL);
 
 /* --- Shell --- */
 
+/**
+ * @brief `bu pins`: alle Signale mit gemessenem Pegel, XIAO-Pad und Netz zeigen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv unbenutzt
+ * @return 0
+ */
 static int cmd_pins(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -171,6 +193,15 @@ static int cmd_pins(const struct shell *sh, size_t argc, char **argv)
 }
 SHELL_SUBCMD_ADD((bu), pins, NULL, "Alle Signale mit Pegel", cmd_pins, 1, 0);
 
+/**
+ * @brief `bu set <signal> <0|1|z>`: Ausgang setzen, physikalischer Pegel.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv argv[1] = Signalname, argv[2] = "1" für high, "z" für hochohmig (nicht oled_en),
+ *            alles andere low
+ * @return 0, -EINVAL bei unbekanntem Ausgang, sonst Fehler des Treibers
+ */
 static int cmd_set(const struct shell *sh, size_t argc, char **argv)
 {
 	const char *name = argv[1];
@@ -204,6 +235,14 @@ static int cmd_set(const struct shell *sh, size_t argc, char **argv)
 SHELL_SUBCMD_ADD((bu), set, NULL, "bu set <signal> <0|1|z>: Ausgang setzen (physikalisch)",
 		 cmd_set, 3, 0);
 
+/**
+ * @brief `bu get <signal>`: Pegel eines Signals lesen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv argv[1] = Signalname
+ * @return 0 oder -EINVAL
+ */
 static int cmd_get(const struct shell *sh, size_t argc, char **argv)
 {
 	const struct sig *s = find(argv[1]);
@@ -218,6 +257,17 @@ static int cmd_get(const struct shell *sh, size_t argc, char **argv)
 }
 SHELL_SUBCMD_ADD((bu), get, NULL, "bu get <signal>: Pegel lesen", cmd_get, 2, 0);
 
+/**
+ * @brief `bu blink <signal> [Hz]` / `bu blink off`: Ausgang zum Messen am Testpunkt takten.
+ *
+ * Ein laufendes Takten endet in jedem Fall. Der Pin behält danach den letzten Pegel; bei clk_en
+ * oder sync kann der ADC dadurch stehen bleiben, dann mit `bu set` auf 1 setzen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente mit Kommando
+ * @param[in] argv argv[1] = Signalname oder "off", argv[2] = Frequenz 1 bis 1000 Hz (Standard 1)
+ * @return 0 oder -EINVAL
+ */
 static int cmd_blink(const struct shell *sh, size_t argc, char **argv)
 {
 	k_timer_stop(&blink_timer);
@@ -236,6 +286,7 @@ static int cmd_blink(const struct shell *sh, size_t argc, char **argv)
 	}
 	(void)gpio_pin_configure(s->spec->port, s->spec->pin, BU_OUT);
 	blink_sig = s;
+	/* zwei Umschaltungen je Periode, also halbe Periodendauer */
 	k_timer_start(&blink_timer, K_USEC(500000 / hz), K_USEC(500000 / hz));
 	shell_print(sh, "%s taktet mit %d Hz (%s)", s->name, hz, s->net);
 	return 0;

@@ -27,6 +27,10 @@ CTYPE = {"events": "nilm_events", "rms": "nilm_rms", "raw": "nilm_raw", "status"
 
 
 def c_value(v, cfg_group: bool = False) -> str:
+    """JSON-Wert als C-Initialisierer.
+
+    cfg_group: verschachtelte Abbildungen bekommen .present (siehe c_struct).
+    """
     if isinstance(v, bool):
         return "true" if v else "false"
     if isinstance(v, int):
@@ -41,6 +45,12 @@ def c_value(v, cfg_group: bool = False) -> str:
 
 
 def c_struct(d: dict, cfg_group: bool = False) -> str:
+    """JSON-Abbildung als C-Struktur-Initialisierer mit benannten Gliedern.
+
+    Fehlende Werte (null, leere Liste) entfallen und sind in C dann 0. Bei cfg_group kommt
+    .present dazu; das setzt voraus, dass die Felder im JSON in der Reihenfolge der
+    CBOR-Schlüssel stehen.
+    """
     parts = []
     if cfg_group:
         mask = sum(1 << i for i, x in enumerate(d.values()) if x is not None)
@@ -53,6 +63,7 @@ def c_struct(d: dict, cfg_group: bool = False) -> str:
 
 
 def expected(message: str, fields: dict) -> str:
+    """Erwartete C-Struktur eines Gutfalls, mit den Sonderregeln für Ack und Konfiguration."""
     if message == "ack":
         return c_struct({**fields, "has_next_offset": fields["next_offset"] is not None})
     if message == "config":
@@ -65,6 +76,7 @@ def expected(message: str, fields: dict) -> str:
 
 
 def main() -> int:
+    """Alle Vektoren lesen, Header schreiben: je Vektor Bytes und Struktur, dann die Tabelle."""
     vec_dir, out = Path(sys.argv[1]), Path(sys.argv[2])
     lines = ["/* Erzeugt von gen_vectors_h.py aus proto/vectors/, nicht von Hand ändern. */",
              "#include \"vector_check.h\"", ""]
