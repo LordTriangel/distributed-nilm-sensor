@@ -69,6 +69,7 @@ In der Cloud gebaut und getestet, **nichts davon lief bisher auf der Hardware od
 | `nilm-chan`, nur messend | 🔶 | `pi/tests/test_chan.py` gegen nachgebildetes `ot-ctl` |
 | Funktionsköpfe (Doxygen) in `sensor/` und `lib/`, Code vereinfacht | 🔶 | 22.12.: PR #13; ztest 133/133, `pytest tools` 59, Feld-Build 298 704 B FLASH / 165 128 B RAM, Labor-Build 403 644 B / 489 568 B; nicht auf Hardware gelaufen |
 | Board-Definition: LFXO 13 pF, RGB-LED aktiv low, LDO1 aus | 🔶 | 23.12., Freigabe Noah, Commit `1901210`; `sensor` (Feld, Labor), `acqtest`, `bringup`, `meshtest` mit NCS v3.4.2 gebaut. Drift an Einheit 01 am 23.12.: +37,9 ppm mit 17 pF, −33,9 ppm mit 13 pF, Ziel < 10 ppm verfehlt (`docs/bringup/einheit-01-drift-2026-12-23.md`); 14,5 und 15 pF messen, LED am Board offen |
+| Vorführ-Firmware `firmware/showcase/` (Messzange) mit Simulator im Browser | 🔶 | 24.12.: Zweig `claude/project-thread-vswa41`; ztest 12/12 mit nachgebildeten Lasten, mit NCS v3.4.2 gebaut (129 884 B FLASH / 148 096 B RAM); Hardwaretest steht aus |
 | `acq` Stufe B | ⬜ | wartet auf T-ACQ-0 auf der Hardware |
 
 ## Erkenntnisse und Abweichungen vom Plan
