@@ -255,7 +255,8 @@ static int cmd_wreg(const struct shell *sh, size_t argc, char **argv)
 	int err = bu_ads_wreg(addr, val);
 
 	ARG_UNUSED(argc);
-	shell_print(sh, "WREG 0x%02x = 0x%04x: %s", addr, val, err ? "keine Quittung" : "ok");
+	shell_print(sh, "WREG 0x%02x = 0x%04x: %s", addr, val,
+		    err == 0 ? "ok" : err == -EIO ? "keine Quittung" : "SPI-Fehler");
 	return err;
 }
 
@@ -268,7 +269,7 @@ static int cmd_wreg(const struct shell *sh, size_t argc, char **argv)
  * @param[in] sh Shell für die Ausgabe
  * @param[in] argc Anzahl der Argumente mit Kommando
  * @param[in] argv argv[1] = "cmd" oder nichts
- * @return 0 oder ungleich 0 bei einem Pin- oder SPI-Fehler
+ * @return 0 oder negativer Fehler eines Pins oder der SPI
  */
 static int cmd_reset(const struct shell *sh, size_t argc, char **argv)
 {
@@ -283,16 +284,24 @@ static int cmd_reset(const struct shell *sh, size_t argc, char **argv)
 		 */
 		err = bu_ads_frame(ADS_CMD_RESET, NULL, 0, NULL);
 		k_busy_wait(10);
-		err |= bu_ads_frame(ADS_CMD_NULL, NULL, 0, rx);
+		err = err ? err : bu_ads_frame(ADS_CMD_NULL, NULL, 0, rx);
+		if (err) {
+			shell_error(sh, "SPI-Fehler %d", err);
+			return err;
+		}
 		shell_print(sh, "RESET-Befehl, Antwort 0x%04x (Soll 0x%04x; 0x0011 = Rahmen "
 			    "unvollständig, kein Reset)", ads_word16(rx, 0), ADS_RESET_ACK);
-		return err;
+		return 0;
 	}
 	err = bu_ads_pin_reset();
-	err |= bu_ads_status(&st);
+	err = err ? err : bu_ads_status(&st);
+	if (err) {
+		shell_error(sh, "Pin- oder SPI-Fehler %d", err);
+		return err;
+	}
 	shell_print(sh, "Reset über SYNC/RESET, STATUS = 0x%04x (RESET-Bit %s)", st,
 		    (st & ADS_STATUS_RESET) ? "gesetzt" : "NICHT gesetzt");
-	return err;
+	return 0;
 }
 
 /**

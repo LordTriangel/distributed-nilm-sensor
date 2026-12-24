@@ -94,8 +94,9 @@ int bu_oled_probe(void)
 /**
  * @brief `bu all [i]`: Prüfungen A1 bis A12 nacheinander ausführen (Plan, Abschnitt 4).
  *
- * Spätere Prüfungen bauen auf früheren auf: clk (A2) und spi (A6) entscheiden, was SKIP wird. A5
- * löscht mit dem Reset alle Register; erst A8 konfiguriert den ADC (bu_ads_configure).
+ * Spätere Prüfungen bauen auf früheren auf: clk (A2) und spi (A6) entscheiden, was SKIP wird. Bis
+ * A4 läuft der ADC mit den Reset-Werten, also OSR 1024; erst A8 konfiguriert ihn
+ * (bu_ads_configure) und damit die OSR aus Kconfig.
  *
  * @param[in] sh Shell für die Ausgabe
  * @param[in] argc Anzahl der Argumente mit Kommando
@@ -105,7 +106,7 @@ int bu_oled_probe(void)
 static int cmd_all(const struct shell *sh, size_t argc, char **argv)
 {
 	struct tally t = { 0 };
-	char d[64];
+	char d[80];
 	bool clk = false;
 	bool spi = false;
 	uint32_t period;
@@ -134,15 +135,21 @@ static int cmd_all(const struct shell *sh, size_t argc, char **argv)
 		}
 	}
 
-	/* A2/A3 DRDY */
+	/*
+	 * A2/A3 DRDY. Vorher Reset: Nach 'bu ads init' oder einem früheren 'bu all' liefe der ADC
+	 * mit der OSR aus Kconfig, und der Sollwert für den Reset-Zustand passte nicht.
+	 */
+	const uint32_t soll = bu_drdy_ns(BU_OSR_RESET);
+
+	(void)bu_ads_pin_reset();
 	n = bu_drdy_count(50, &period);
 	snprintk(d, sizeof(d), "%u Flanken / 50 ms", n);
-	clk = n > 50; /* 50 ms: 200 bei 250 us, 97 bei 512 us */
+	clk = n > 50; /* 50 ms: 200 bei 250 us, 100 bei 500 us, 97 bei 512 us */
 	report(sh, &t, "A2", clk ? PASS : FAIL, "DRDY pulst (D18, Takt, AVDD/DVDD)", d);
 	if (clk) {
-		snprintk(d, sizeof(d), "%u ns, Soll %u ns", period, bu_expected_drdy_ns());
-		report(sh, &t, "A3", period_ok(period, bu_expected_drdy_ns()) ? PASS : FAIL,
-		       "DRDY-Periode +-1 %", d);
+		snprintk(d, sizeof(d), "%u ns, Soll %u ns", period, soll);
+		report(sh, &t, "A3", period_ok(period, soll) ? PASS : FAIL,
+		       "DRDY-Periode +-1 % (OSR 1024 nach Reset)", d);
 	} else {
 		report(sh, &t, "A3", SKIP, "DRDY-Periode", "kein Takt");
 	}
@@ -188,6 +195,8 @@ static int cmd_all(const struct shell *sh, size_t argc, char **argv)
 
 	/* A4 clk_en: nur mit X1 */
 	if (clk && !bu_clkout_active()) {
+		/* Flanken in 10 ms: 40 bei 8,192 MHz, 20 bei 4,096 MHz; die Hälfte genügt */
+		const uint32_t want = 10000000u / soll;
 		uint32_t off, on;
 
 		bu_pin_set_raw(&bu_clk_en, 0);
@@ -196,8 +205,9 @@ static int cmd_all(const struct shell *sh, size_t argc, char **argv)
 		bu_pin_set_raw(&bu_clk_en, 1);
 		k_msleep(10); /* Anlauf X1 <= 5 ms [belegt, ECS-2520MV-Datenblatt] */
 		on = bu_drdy_count(10, NULL);
-		snprintk(d, sizeof(d), "aus: %u, an: %u Flanken / 10 ms", off, on);
-		report(sh, &t, "A4", (off == 0 && on > 20) ? PASS : FAIL,
+		snprintk(d, sizeof(d), "aus: %u, an: %u Flanken / 10 ms, Soll %u", off, on,
+			 want);
+		report(sh, &t, "A4", (off == 0 && on > want / 2u) ? PASS : FAIL,
 		       "clk_en (D12) schaltet X1", d);
 	} else {
 		report(sh, &t, "A4", SKIP, "clk_en (D12) schaltet X1",
@@ -205,15 +215,36 @@ static int cmd_all(const struct shell *sh, size_t argc, char **argv)
 	}
 
 	/* A8/A9 Datenstrom */
-	if (spi && clk && bu_ads_configure() == 0) {
+	if (!spi || !clk) {
+		report(sh, &t, "A8", SKIP, "Ausgangs-CRC", "kein Takt oder SPI");
+		report(sh, &t, "A9", SKIP, "Rauschen je Kanal", "kein Takt oder SPI");
+	} else if (bu_ads_configure() != 0) {
+		report(sh, &t, "A8", FAIL, "Startsequenz (MODE, CLOCK)", "Quittung oder Wert falsch");
+		report(sh, &t, "A9", SKIP, "Rauschen je Kanal", "ADC nicht konfiguriert");
+	} else {
+		const uint32_t want = 500000000u / bu_expected_drdy_ns();
 		struct bu_ads_stats st;
-		int err = bu_ads_collect(500, &st);
 
-		snprintk(d, sizeof(d), "%u Rahmen, %u CRC-Fehler, %u DRDY", st.frames,
-			 st.crc_errors, st.drdy_edges);
-		report(sh, &t, "A8", (!err && st.crc_errors == 0 && st.frames > 0) ? PASS : FAIL,
-		       "Ausgangs-CRC über 500 ms", d);
-		for (int k = 0; k < 8 && !err; k++) {
+		(void)bu_ads_collect(500, &st);
+
+		const uint32_t good = st.frames - st.crc_errors;
+		const int32_t missed = (int32_t)(st.drdy_edges - st.frames);
+
+		/*
+		 * bu_ads_collect() bricht beim ersten Fehler ab, deshalb die Zahl der Rahmen
+		 * prüfen, ±1 % wie A3. Eine Flanke darf nach dem letzten Rahmen noch gekommen sein.
+		 */
+		snprintk(d, sizeof(d), "%u Rahmen (Soll %u), %u CRC-Fehler, %d verpasst", st.frames,
+			 want, st.crc_errors, missed);
+		report(sh, &t, "A8", (st.frames >= want - want / 100u && st.crc_errors == 0 &&
+				      missed <= 1) ? PASS : FAIL,
+		       "Datenstrom und Ausgangs-CRC über 500 ms", d);
+		/* mit wenigen Rahmen sagen Mittel und Rauschen nichts, 0 LSB sähe sogar gut aus */
+		if (good < want / 2u) {
+			snprintk(d, sizeof(d), "nur %u gültige Rahmen", good);
+			report(sh, &t, "A9", SKIP, "Rauschen je Kanal", d);
+		}
+		for (int k = 0; k < 8 && good >= want / 2u; k++) {
 			char id[6];
 			/*
 			 * [Schätzung] Grenzen ohne Global-Chop (HR, OSR 1024):
@@ -229,9 +260,6 @@ static int cmd_all(const struct shell *sh, size_t argc, char **argv)
 				 st.rms[k]);
 			report(sh, &t, id, ok ? PASS : FAIL, "Kanal ohne SCT: Offset, Rauschen", d);
 		}
-	} else {
-		report(sh, &t, "A8", SKIP, "Ausgangs-CRC", "kein Takt, SPI oder Init");
-		report(sh, &t, "A9", SKIP, "Rauschen je Kanal", "kein Takt, SPI oder Init");
 	}
 
 	/* A10 EH_ON */

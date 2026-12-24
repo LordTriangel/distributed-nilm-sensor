@@ -238,7 +238,11 @@ static int cmd_rxdelay(const struct shell *sh, size_t argc, char **argv)
 }
 
 /**
- * @brief `acq probe`: prüfen, ob der ADC da ist (DRDY, ID). X1 bleibt danach an.
+ * @brief `acq probe`: ADC zurücksetzen und prüfen, ob er da ist (DRDY, ID). X1 bleibt an.
+ *
+ * Der Pin-Reset vorab ist nötig, weil nach einem Lauf mit `acq cs 2` das Eingangs-CRC im ADC aktiv
+ * bleibt; adc_probe() fragt ohne CRC und bekäme dann keine gültige ID. Eine Konfiguration geht
+ * dabei nicht verloren, `acq run` startet den ADC ohnehin neu.
  *
  * @param[in] sh Shell für die Ausgabe
  * @param[in] argc unbenutzt
@@ -252,8 +256,17 @@ static int cmd_probe(const struct shell *sh, size_t argc, char **argv)
 	static struct adc_dev dev;
 	uint16_t id = 0;
 
+	const struct adc_bus *b = hal_bus();
+
 	hal_bus_polled_mode();
-	adc_init(&dev, hal_bus());
+	adc_init(&dev, b);
+	/* Der Reset am Pin zählt in Takten, deshalb X1 zuerst (SBAS950B 6.7) */
+	b->clk_en_set(b, true);
+	b->delay_us(b, ADC_CLK_STARTUP_US);
+	b->sync_set(b, true);
+	b->delay_us(b, ADC_RESET_LOW_US);
+	b->sync_set(b, false);
+	b->delay_us(b, 10); /* t_REGACQ >= 5 us, wie pin_reset() in adc.c */
 	enum adc_probe_result r = adc_probe(&dev, &id);
 
 	static const char *const txt[] = {
@@ -309,8 +322,8 @@ static void print_result(const struct shell *sh)
 	/* Erwartung: Zeiger rückt nach jedem END um 30 Byte weiter [prüfen, T-ACQ-0] */
 	shell_print(sh, "ACQ PTR seen0=0x%08x exp0=0x%08x seen1=0x%08x exp1=0x%08x%s",
 		    r->ptr_seen[0], r->ptr_expect[0], r->ptr_seen[1], r->ptr_expect[1],
-		    (c->mode == CHAIN_RING && (r->ptr_seen[0] != r->ptr_expect[0] ||
-						r->ptr_seen[1] != r->ptr_expect[1]))
+		    ((r->blocks >= 1u && r->ptr_seen[0] != r->ptr_expect[0]) ||
+		     (r->blocks >= 2u && r->ptr_seen[1] != r->ptr_expect[1]))
 			    ? " HINWEIS: Zeiger anders als erwartet (README)" : "");
 	print_hist_line(sh, "A1D", &r->h_a1);
 	print_hist_line(sh, "A2D", &r->h_a2);
@@ -322,7 +335,6 @@ static void print_result(const struct shell *sh)
 	/* Bewertung [Vorschlag]: Schwellen siehe README, Abschnitt "Bewertung" */
 	char why[160] = "";
 	size_t len = 0;
-	const bool ring = (c->mode == CHAIN_RING);
 
 /* Grund txt an why anhängen, wenn cond zutrifft */
 #define WHY(cond, txt)                                                                     \
@@ -336,10 +348,11 @@ static void print_result(const struct shell *sh)
 	WHY(r->err != 0, "err");
 	WHY(missed != 0, "missed");
 	WHY(r->crc != 0u || r->rx_crc != 0u || r->reset != 0u, "crc/reset");
-	WHY(ring && (r->late != 0u || r->worker_late != 0u), "late");
+	WHY(r->late != 0u || r->worker_late != 0u, "late");
 	WHY(r->queue_full != 0u || r->isr_double != 0u, "irq");
 	WHY(r->cnt_mismatch != 0u, "cnt");
-	WHY(c->anchor == CHAIN_A1 && r->grtc_busy > 1u, "grtc_busy");
+	WHY(c->anchor == CHAIN_A1 && r->grtc_busy != 0u, "grtc_busy");
+	WHY(r->grtc_err != 0u, "grtc_err");
 	WHY(c->anchor == CHAIN_A1 && r->h_a1.n > 0u &&
 		    (r->h_a1.min < -2 || r->h_a1.max > 2), "a1_jitter");
 #undef WHY

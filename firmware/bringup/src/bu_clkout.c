@@ -79,15 +79,20 @@ int bu_clkout_set(bool on)
  *
  * @param[in] sh Shell für die Ausgabe
  * @param[in] argc unbenutzt
- * @param[in] argv argv[1] = "on"; jeder andere Text schaltet aus
- * @return 0 oder Fehler von bu_clkout_set()
+ * @param[in] argv argv[1] = "on" oder "off"
+ * @return 0, -EINVAL bei anderer Eingabe, sonst Fehler von bu_clkout_set()
  */
 static int cmd_clkout(const struct shell *sh, size_t argc, char **argv)
 {
 	bool on = (strcmp(argv[1], "on") == 0);
-	int err = bu_clkout_set(on);
+	int err;
 
 	ARG_UNUSED(argc);
+	if (!on && strcmp(argv[1], "off") != 0) {
+		shell_error(sh, "bu clkout <on|off>");
+		return -EINVAL;
+	}
+	err = bu_clkout_set(on);
 	if (err) {
 		shell_error(sh, "Ersatztakt nicht verfügbar (%d)", err);
 		return err;

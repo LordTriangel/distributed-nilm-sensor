@@ -88,7 +88,7 @@ struct chain_result {
 	uint32_t cnt_mismatch;   /* Blöcke mit DRDY ohne END (Zählerabweichung > 1, Plan 4.4) */
 	uint32_t grtc_busy;      /* -EBUSY: keine GRTC-Erfassung im Block */
 	uint32_t grtc_err;       /* andere Fehler beim Lesen der GRTC-Erfassung */
-	uint32_t ptr_seen[2];    /* DMA.RX.PTR im IRQ nach Block 0 bzw. 1; nur CHAIN_RING */
+	uint32_t ptr_seen[2];    /* DMA.RX.PTR im IRQ nach Block 0 bzw. 1; 0 = Block fehlt */
 	uint32_t ptr_expect[2];  /* erwartet bei Zeigerfortschaltung nach END */
 	struct as_hist h_a1;     /* A1_j - A1_(j-1) - ADC_BLOCK_US */
 	struct as_hist h_a2;     /* A2_j - A2_(j-1) - ADC_BLOCK_US */

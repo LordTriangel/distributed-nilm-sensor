@@ -294,13 +294,12 @@ static void timer_b_isr(const void *arg)
 		run.stop = true;
 	}
 
+	if (j < 2u) {
+		/* In beiden Modi: gerade der lineare Lauf soll die Fortschaltung allein zeigen */
+		res.ptr_seen[half] = ACQ_SPIM->DMA.RX.PTR;
+	}
 	if (run.mode == CHAIN_RING) {
-		/* Zeitkritisch zuerst: nach dem 2N. END vor dem nächsten START zurück an den Ringanfang */
-		uint32_t seen = ACQ_SPIM->DMA.RX.PTR;
-
-		if (j < 2u) {
-			res.ptr_seen[half] = seen;
-		}
+		/* Zeitkritisch: nach dem 2N. END vor dem nächsten START zurück an den Ringanfang */
 		if (half == 1u) {
 			nrf_spim_rx_ptr_set(ACQ_SPIM, ring);
 		} else if (!guard_intact(GUARD)) {
@@ -771,7 +770,8 @@ int chain_run(const struct chain_cfg *cfg, uint32_t ms, uint8_t mask)
 	if (run.stop && res.err == 0) {
 		res.err = -EIO;
 	}
-	if (run.mode == CHAIN_RING && !guard_intact(GUARD)) {
+	/* Linear: Rahmen nach dem letzten Block, der Blockinterrupt hat zu spät abgeschaltet */
+	if (!guard_intact(run.mode == CHAIN_RING ? GUARD : big + want * BLK_B)) {
 		res.late++;
 	}
 

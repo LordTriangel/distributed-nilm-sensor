@@ -9,6 +9,7 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/util.h>
 
 #include <gpiote_nrfx.h>
 #include <hal/nrf_gpio.h>
@@ -82,6 +83,24 @@ uint32_t hal_bus_timeouts(void)
 }
 
 /**
+ * @brief Hängenden Transfer abbrechen und auf das Ende der DMA warten.
+ *
+ * Der Empfangspuffer liegt oft auf dem Stack des Aufrufers: schriebe die DMA nach der Rückkehr
+ * weiter, träfe sie fremde Daten. Wartezeit wie spim_abort() in nrfx_spim.c (100 x 1 us)
+ * [belegt, NCS v3.4.2]. Bleibt STOPPED aus, wird SPIM23 kurz abgeschaltet.
+ */
+static void spim_stop_wait(void)
+{
+	nrf_spim_event_clear(ACQ_SPIM, NRF_SPIM_EVENT_STOPPED);
+	nrf_spim_task_trigger(ACQ_SPIM, NRF_SPIM_TASK_STOP);
+	if (!WAIT_FOR(nrf_spim_event_check(ACQ_SPIM, NRF_SPIM_EVENT_STOPPED), 100, k_busy_wait(1))) {
+		nrf_spim_disable(ACQ_SPIM);
+		nrf_spim_enable(ACQ_SPIM);
+	}
+	nrf_spim_event_clear(ACQ_SPIM, NRF_SPIM_EVENT_STOPPED);
+}
+
+/**
  * @brief adc_bus.xfer: einen Rahmen gepollt übertragen, CS als GPIO.
  *
  * Wartet aktiv auf END. Nur im gepollten Betrieb zulässig, die Kette benutzt dieselben Register.
@@ -113,7 +132,7 @@ static int bus_xfer(const struct adc_bus *bus, const uint8_t *tx, uint8_t *rx, s
 
 	while (!nrf_spim_event_check(ACQ_SPIM, NRF_SPIM_EVENT_END)) {
 		if (k_cyc_to_us_floor32(k_cycle_get_32() - t0) > limit_us) {
-			nrf_spim_task_trigger(ACQ_SPIM, NRF_SPIM_TASK_STOP);
+			spim_stop_wait();
 			timeouts++;
 			rc = -ETIMEDOUT;
 			break;

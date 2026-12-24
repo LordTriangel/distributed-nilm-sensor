@@ -111,12 +111,17 @@ uint32_t bu_drdy_total(void)
 	return (uint32_t)atomic_get(&edges);
 }
 
-uint32_t bu_expected_drdy_ns(void)
+uint32_t bu_drdy_ns(uint32_t osr)
 {
-	/* Periode = 2 * OSR / f_CLKIN (f_MOD = f_CLKIN / 2), OSR aus Kconfig */
+	/* Periode = 2 * OSR / f_CLKIN (f_MOD = f_CLKIN / 2) */
 	uint32_t f = bu_clkout_active() ? CONFIG_BRINGUP_CLKOUT_HZ : CONFIG_BRINGUP_ADC_CLK_HZ;
 
-	return (uint32_t)(2ull * CONFIG_BRINGUP_ADC_OSR * 1000000000ull / f);
+	return (uint32_t)(2ull * osr * 1000000000ull / f);
+}
+
+uint32_t bu_expected_drdy_ns(void)
+{
+	return bu_drdy_ns(CONFIG_BRINGUP_ADC_OSR);
 }
 
 /**
@@ -136,6 +141,10 @@ static int cmd_drdy(const struct shell *sh, size_t argc, char **argv)
 
 	shell_print(sh, "DRDY: %u Flanken in %u ms, Periode %u ns (Soll %u ns), Pegel jetzt %d",
 		    n, ms, period, soll, gpio_pin_get_raw(bu_drdy.port, bu_drdy.pin));
+	if (CONFIG_BRINGUP_ADC_OSR != BU_OSR_RESET) {
+		shell_print(sh, "Soll gilt nach 'bu ads init'; nach einem Reset (OSR 1024) %u ns",
+			    bu_drdy_ns(BU_OSR_RESET));
+	}
 	if (n == 0) {
 		shell_print(sh, "Keine Flanke: kein Takt an CLKIN (X1/Ersatztakt), AVDD/DVDD, "
 				"SYNC/RESET low oder Pad D18 offen");

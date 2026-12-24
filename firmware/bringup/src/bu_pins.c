@@ -150,6 +150,7 @@ int bu_pins_init(void)
 /* --- Blinken für Messungen am Testpunkt --- */
 
 static const struct sig *blink_sig; /* gerade getaktetes Signal, NULL = keins */
+static int blink_restore;           /* Pegel vor dem Takten, danach wieder gesetzt */
 
 /**
  * @brief Ablauf von blink_timer: Pegel umschalten. Läuft im Interrupt.
@@ -164,6 +165,21 @@ static void blink_fn(struct k_timer *t)
 	}
 }
 K_TIMER_DEFINE(blink_timer, blink_fn, NULL);
+
+/**
+ * @brief Laufendes Takten beenden und den Pegel davor wiederherstellen.
+ *
+ * Bliebe clk_en oder sync zufällig auf 0, stünde der ADC, und jede weitere Prüfung ginge fehl. Ohne
+ * Wirkung, wenn nichts taktet.
+ */
+static void blink_stop(void)
+{
+	k_timer_stop(&blink_timer);
+	if (blink_sig != NULL) {
+		(void)bu_pin_set_raw(blink_sig->spec, blink_restore);
+		blink_sig = NULL;
+	}
+}
 
 /* --- Shell --- */
 
@@ -196,19 +212,26 @@ SHELL_SUBCMD_ADD((bu), pins, NULL, "Alle Signale mit Pegel", cmd_pins, 1, 0);
 /**
  * @brief `bu set <signal> <0|1|z>`: Ausgang setzen, physikalischer Pegel.
  *
+ * Taktet das Signal gerade (`bu blink`), endet das.
+ *
  * @param[in] sh Shell für die Ausgabe
  * @param[in] argc unbenutzt
- * @param[in] argv argv[1] = Signalname, argv[2] = "1" für high, "z" für hochohmig (nicht oled_en),
- *            alles andere low
- * @return 0, -EINVAL bei unbekanntem Ausgang, sonst Fehler des Treibers
+ * @param[in] argv argv[1] = Signalname, argv[2] = "0", "1" oder "z" für hochohmig (nicht oled_en)
+ * @return 0, -EINVAL bei unbekanntem Ausgang oder Pegel, sonst Fehler des Treibers
  */
 static int cmd_set(const struct shell *sh, size_t argc, char **argv)
 {
 	const char *name = argv[1];
 	const char *val = argv[2];
+	const bool oled = strcmp(name, "oled_en") == 0;
 
 	ARG_UNUSED(argc);
-	if (strcmp(name, "oled_en") == 0) {
+	/* genau ein Zeichen: ein Tippfehler darf nicht als 0 gelten und z. B. X1 abschalten */
+	if (strlen(val) != 1u || strchr(oled ? "01" : "01z", val[0]) == NULL) {
+		shell_error(sh, "Pegel %s", oled ? "0 oder 1" : "0, 1 oder z");
+		return -EINVAL;
+	}
+	if (oled) {
 		int err = bu_oled_power(val[0] == '1');
 
 		shell_print(sh, "oled_en -> %c (%d)", val[0], err);
@@ -220,6 +243,9 @@ static int cmd_set(const struct shell *sh, size_t argc, char **argv)
 	if (s == NULL || s->dir != OUT) {
 		shell_error(sh, "Ausgänge: clk_en sync cs oled_en led_r led_g led_b");
 		return -EINVAL;
+	}
+	if (s == blink_sig) {
+		blink_stop(); /* sonst schaltet der Timer den neuen Pegel gleich wieder um */
 	}
 	if (val[0] == 'z') {
 		shell_print(sh, "%s -> hochohmig%s", name,
@@ -260,8 +286,8 @@ SHELL_SUBCMD_ADD((bu), get, NULL, "bu get <signal>: Pegel lesen", cmd_get, 2, 0)
 /**
  * @brief `bu blink <signal> [Hz]` / `bu blink off`: Ausgang zum Messen am Testpunkt takten.
  *
- * Ein laufendes Takten endet in jedem Fall. Der Pin behält danach den letzten Pegel; bei clk_en
- * oder sync kann der ADC dadurch stehen bleiben, dann mit `bu set` auf 1 setzen.
+ * Es taktet höchstens ein Signal; ein neues beendet das laufende. Danach hat der Pin wieder den
+ * Pegel von vorher. Eine ungültige Eingabe ändert nichts.
  *
  * @param[in] sh Shell für die Ausgabe
  * @param[in] argc Anzahl der Argumente mit Kommando
@@ -270,25 +296,27 @@ SHELL_SUBCMD_ADD((bu), get, NULL, "bu get <signal>: Pegel lesen", cmd_get, 2, 0)
  */
 static int cmd_blink(const struct shell *sh, size_t argc, char **argv)
 {
-	k_timer_stop(&blink_timer);
 	if (strcmp(argv[1], "off") == 0) {
-		blink_sig = NULL;
+		blink_stop();
 		shell_print(sh, "Blinken aus");
 		return 0;
 	}
 
 	const struct sig *s = find(argv[1]);
-	int hz = (argc > 2) ? atoi(argv[2]) : 1;
+	char *end = "";
+	long hz = (argc > 2) ? strtol(argv[2], &end, 10) : 1;
 
-	if (s == NULL || s->dir != OUT || hz < 1 || hz > 1000) {
+	if (s == NULL || s->dir != OUT || *end != '\0' || hz < 1 || hz > 1000) {
 		shell_error(sh, "bu blink <clk_en|sync|cs|led_x> [1..1000 Hz] | bu blink off");
 		return -EINVAL;
 	}
+	blink_stop();
 	(void)gpio_pin_configure(s->spec->port, s->spec->pin, BU_OUT);
+	blink_restore = gpio_pin_get_raw(s->spec->port, s->spec->pin) > 0;
 	blink_sig = s;
 	/* zwei Umschaltungen je Periode, also halbe Periodendauer */
 	k_timer_start(&blink_timer, K_USEC(500000 / hz), K_USEC(500000 / hz));
-	shell_print(sh, "%s taktet mit %d Hz (%s)", s->name, hz, s->net);
+	shell_print(sh, "%s taktet mit %ld Hz (%s)", s->name, hz, s->net);
 	return 0;
 }
 SHELL_SUBCMD_ADD((bu), blink, NULL, "bu blink <signal> [Hz] | off: Ausgang dauerhaft takten",

@@ -224,11 +224,23 @@ int bu_power_read(int32_t *vbat_mv, int32_t *ibat_ua, int32_t *temp_dc, int32_t 
 #define BU_ADS_CLOCK ((uint16_t)(ADS_CLOCK_CH_ALL | ADS_CLOCK_XTAL_DIS | \
 		      (BU_OSR_CODE << ADS_CLOCK_OSR_POS) | CONFIG_BRINGUP_ADC_PWR))
 
+/* OSR nach einem Reset: CLOCK = 0xFF0E [belegt, SBAS950B 8.6] */
+#define BU_OSR_RESET 1024u
+
 /**
- * @brief Erwartete DRDY-Periode ausrechnen: 2 * OSR / f_CLKIN.
+ * @brief DRDY-Periode bei einer bestimmten OSR ausrechnen: 2 * OSR / f_CLKIN.
  *
- * f_CLKIN ist der gerade aktive Takt (X1 oder Ersatztakt), die OSR kommt aus Kconfig. Der Wert gilt
- * deshalb erst nach bu_ads_configure(); nach einem Reset arbeitet der ADC mit OSR 1024.
+ * f_CLKIN ist der gerade aktive Takt (X1 oder Ersatztakt).
+ *
+ * @param[in] osr Überabtastung; BU_OSR_RESET für den Zustand nach einem Reset
+ * @return Periode in ns
+ */
+uint32_t bu_drdy_ns(uint32_t osr);
+/**
+ * @brief Erwartete DRDY-Periode nach bu_ads_configure(), mit der OSR aus Kconfig.
+ *
+ * Nach einem Reset gilt stattdessen bu_drdy_ns(BU_OSR_RESET). Mit 8,192 MHz ist das dasselbe, mit
+ * 4,096 MHz (OSR 512) die doppelte Periode.
  *
  * @return Periode in ns
  */
