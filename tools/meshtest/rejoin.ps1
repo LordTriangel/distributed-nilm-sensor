@@ -1,14 +1,18 @@
 # Messlauf F: Ausfall des Parent/Leaders, Neustart der Einheit, Ausfall des Border Routers
-# Aufruf: rejoin.ps1 -Pi <benutzer>@<adresse> -PiExtAddr <16 Hexziffern> (etwa 8 min)
+# Aufruf: rejoin.ps1 [-Pi <benutzer>@<adresse>] [-PiExtAddr <16 Hexziffern>] (etwa 8 min)
 #
 # -Pi         SSH-Ziel des Raspberry Pi
 # -PiExtAddr  Extended Address des Pi-Knotens, auf dem Pi mit "sudo ot-ctl extaddr" zu lesen
-# Beide bewusst ohne Standardwert, das Repository ist öffentlich.
+# Ohne Angabe gelten $LokalPi und $LokalPiExtAddr aus lokal.ps1, siehe phase.ps1.
 #
 # Voraussetzungen wie phase.ps1. Auswertung auf dem Pi im Lauf F_rejoin; die MARK-Zeilen tragen
 # die Pi-Zeit, damit sich die Schritte den CSV-Dateien zuordnen lassen.
-param([Parameter(Mandatory)][string]$Pi,
-      [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{16}$')][string]$PiExtAddr)
+param([string]$Pi, [string]$PiExtAddr)
+if (Test-Path "$PSScriptRoot/lokal.ps1") { . "$PSScriptRoot/lokal.ps1" }
+if (-not $Pi) { $Pi = $LokalPi }
+if (-not $PiExtAddr) { $PiExtAddr = $LokalPiExtAddr }
+if (-not $Pi) { throw 'SSH-Ziel fehlt: -Pi angeben oder lokal.ps1 nach lokal.ps1.example anlegen' }
+if ($PiExtAddr -notmatch '^[0-9a-fA-F]{16}$') { throw 'PiExtAddr fehlt oder hat nicht 16 Hexziffern' }
 $py = 'C:\ncs\toolchains\5f5ef0cea0\opt\bin\python.exe'
 $t = 'C:\nilm\distributed-nilm-sensor\tools\meshtest\sercmd.py'
 # Zeitpunkt eines Schritts in Pi-Zeit ausgeben
