@@ -23,6 +23,8 @@
 #define PRE_ZERO_MA   10.0f   /* so wenig Strom vorher: Zeiger vorher = 0 */
 #define THR_REL       0.02f   /* empfindlicher als im Feld (3 %): lieber ein Ereignis zu viel zeigen */
 #define ALL_OFF_MA    12.0f
+#define TAIL_BLK      50      /* 1 s: so lange nach dem Einschalten kann ein Anlauf noch ausklingen */
+#define TAIL_FRACTION 0.3f    /* ... und höchstens um diesen Anteil des Sprungs fallen */
 
 /**
  * @brief Quadratisch abziehen: sqrt(a² - b²), mindestens 0.
@@ -161,6 +163,29 @@ static void dev_switch(struct sig_dev *d, bool on, uint32_t now_s)
 }
 
 /**
+ * @brief Ausklingenden Anlaufstrom dem Einschalten zuschlagen, statt ein "Aus" zu melden.
+ *
+ * Der Detektor hält einen Motoranlauf für beendet, sobald der Strom nur noch langsam fällt. Der Rest
+ * bis zum Dauerstrom käme sonst als eigenes, falsches Ausschalten.
+ *
+ * @param[in,out] m Zustand
+ * @param[in] e neues Ereignis
+ * @return true, wenn es zum letzten Einschalten gehört und damit erledigt ist
+ */
+static bool absorb_tail(struct meter *m, const struct det_event *e)
+{
+	struct meter_ev *on = &m->ev[(m->ev_n - 1u) % MET_EV];
+
+	if (m->ev_n == 0u || !on->rising || e->kind == NILM_EV_RISING || e->ch != on->ch ||
+	    (int32_t)(e->start / m->cfg.n_block - m->rise_blk) > TAIL_BLK ||
+	    e->i_pre_ma - e->i_post_ma > TAIL_FRACTION * (on->post_ma - on->pre_ma)) {
+		return false;
+	}
+	on->post_ma = e->i_post_ma;
+	return true;
+}
+
+/**
  * @brief Rückruf des Detektors: Ereignis ablegen, Fingerabdruck bilden, Gerät suchen.
  *
  * @param[in] user struct meter
@@ -173,6 +198,12 @@ static void on_event(void *user, const struct det_event *e, struct det_slot *slo
 	struct meter_ev *ev = &m->ev[m->ev_n % MET_EV];
 	int dev;
 
+	if (absorb_tail(m, e)) {
+		if (slot != NULL) {
+			slot->state = DET_SLOT_FREE;
+		}
+		return;
+	}
 	memset(ev, 0, sizeof(*ev));
 	ev->seq = ++m->ev_n;
 	ev->t_s = m->up_s;
@@ -182,6 +213,9 @@ static void on_event(void *user, const struct det_event *e, struct det_slot *slo
 	ev->peak_ma = e->i_peak_ma;
 	ev->dur_ms = e->dur_ms;
 	ev->ch = e->ch;
+	if (ev->rising) {
+		m->rise_blk = m->nblk;
+	}
 	ev_sig(m, e, &ev->sig);
 	if (slot != NULL) {
 		ev_thumb(ev, slot);

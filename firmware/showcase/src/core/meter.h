@@ -106,6 +106,7 @@ struct meter {
 	struct det_params par;
 	uint32_t nblk;          /**< Blöcke seit meter_init() */
 	uint32_t gap_blk;       /**< erster Block nach der letzten Lücke */
+	uint32_t rise_blk;      /**< Block, in dem das letzte Einschalten gemeldet wurde */
 	float cs[MET_H][MET_N_MAX], sn[MET_H][MET_N_MAX];
 	struct sig_cpx ph[MET_PH_HIST][SIG_PH];
 	float wave[3][MET_N_MAX]; /**< letzte drei Blöcke des Kanals in LSB */
