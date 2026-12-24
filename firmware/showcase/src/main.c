@@ -95,11 +95,15 @@ static void run_demo(int32_t *x)
 	static struct demo d;
 	uint64_t us = k_ticks_to_us_floor64(k_uptime_ticks());
 	k_timepoint_t next;
+	struct acq_block blk;
 
 	demo_init(&d, (float)ADC_F_DATA_MHZ / 1000.0f, ADC_N_BLOCK, meter.cfg.lsb_ma, meter.ch, true);
 	while (atomic_get(&demo_on)) {
 		next = sys_timepoint_calc(K_USEC(ADC_BLOCK_US));
 		d.ch = meter.ch;
+		while (acq_block_get(&blk, K_NO_WAIT) == 0) {
+			/* echte Blöcke abholen und verwerfen, sonst zählt acq sie als Überlauf */
+		}
 		demo_block(&d, x);
 		feed(x, NULL, us, us + ADC_BLOCK_US);
 		us += ADC_BLOCK_US;

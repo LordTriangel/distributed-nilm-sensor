@@ -411,7 +411,7 @@ static void draw_event(struct gfx_fb *fb, const struct app *a, uint32_t now)
 
 			gfx_fill(fb, x, y1, 1, y2 - y1 + 1, GFX_ON);
 		}
-		gfx_fill(fb, ev->mark, mid - half - 2, 1, 2, GFX_ON);
+		gfx_fill(fb, ev->mark, mid - half - 1, 1, 1, GFX_ON);
 		gfx_fill(fb, ev->mark, mid + half + 1, 1, 1, GFX_ON);
 	}
 	app_fmt_amp(b, ev->peak_ma);
