@@ -16,6 +16,7 @@
 #define OLED_ADDR DT_REG_ADDR(DT_NODELABEL(oled))
 #define CTRL_CMD  0x00u
 #define CTRL_DATA 0x40u
+#define OLED_START_MS 100 /* nach 20 ms noch keine Antwort, ab 50 ms immer (Einheit 01, 24.12.) */
 
 static const struct device *const i2c = DEVICE_DT_GET(DT_NODELABEL(i2c22));
 static const struct device *const vdd = DEVICE_DT_GET(DT_NODELABEL(oled_vdd));
@@ -80,7 +81,7 @@ int oled_on(uint8_t contrast)
 	(void)pm_device_action_run(i2c, PM_DEVICE_ACTION_RESUME);
 	powered = true;
 	fresh = true;
-	k_msleep(20);
+	k_msleep(OLED_START_MS);
 	err = cmds(init, sizeof(init));
 	last_err = err;
 	if (err) {
