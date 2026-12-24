@@ -10,20 +10,23 @@ CREATE TABLE IF NOT EXISTS event_checks (       -- Einordnung und Plausibilität
 );
 CREATE TABLE IF NOT EXISTS measurement_gaps (   -- „keine Messung“: hier fehlt die Dauerreihe
   unit_id        INTEGER NOT NULL REFERENCES units,
-  from_utc_ns    INTEGER NOT NULL,
-  to_utc_ns      INTEGER NOT NULL,
-  reason         TEXT NOT NULL,
+  from_utc_ns    INTEGER NOT NULL,              -- letzter vorhandener Wert vor der Lücke
+  to_utc_ns      INTEGER NOT NULL,              -- Beginn des ersten Intervalls danach; dauert die Lücke an,
+                                                -- der letzte Lauf von nilm-proc
+  reason         TEXT NOT NULL,                 -- Zustand der Einheit, 'Neustart' oder 'Daten fehlen'; vorläufig
+                                                -- auch 'kein Kontakt', 'kein Zeitabgleich', 'Daten stehen aus'
   PRIMARY KEY (unit_id, from_utc_ns)
 );
 CREATE TABLE IF NOT EXISTS alerts (             -- Überwachung, eine Zeile je Auftreten
   id             INTEGER PRIMARY KEY,
   unit_id        INTEGER NOT NULL REFERENCES units,
-  kind           TEXT NOT NULL,
+  kind           TEXT NOT NULL,                 -- z. B. 'kontakt', 'akku' (monitor.py)
   text           TEXT NOT NULL,
   since_utc_ns   INTEGER NOT NULL,
-  cleared_utc_ns INTEGER
+  cleared_utc_ns INTEGER                        -- NULL = besteht noch
 );
 ALTER TABLE load_cycles ADD COLUMN note TEXT;   -- NULL = vollständiger Zyklus ohne Auffälligkeit
+-- Zugriffswege von prep.py (Zyklen je Kanal, Dauerreihe nach UTC) und chan.py (jüngste Auswertungen)
 CREATE INDEX IF NOT EXISTS load_cycles_ch ON load_cycles (unit_id, ch, t_on_utc_ns);
 CREATE INDEX IF NOT EXISTS channel_scans_ts ON channel_scans (ts_utc_ns);
 CREATE INDEX IF NOT EXISTS rms_1s_utc ON rms_1s (boot_pk, t_utc_ns);

@@ -3,7 +3,8 @@
 
 Aufruf: python3 mt_range.py <Verzeichnis> [unit]
 Je Marker-Abschnitt: Dauer, gesendete und angekommene Herzschläge, Verlust,
-RSSI zum Parent (Sicht der Einheit), Parent und Abrisse.
+RSSI zum Parent (Sicht der Einheit), Parent und Abrisse. Liest hb.csv von mt_server.py;
+ohne Angabe gilt Einheit 3 (Kennung aus firmware/meshtest/oled.conf).
 """
 import csv
 import os
@@ -16,19 +17,21 @@ rows = [r for r in csv.DictReader(open(os.path.join(d, "hb.csv"))) if r["unit"] 
 if not rows:
     sys.exit("keine Herzschläge von Einheit " + unit)
 
+# (boot, Markernummer) -> Herzschläge, in der Reihenfolge der Messung
 seg = OrderedDict()
 for r in rows:
     seg.setdefault((r["boot"], int(r.get("marker") or 0)), []).append(r)
 
 print(f"Einheit {unit}: {len(rows)} Herzschläge, {len(seg)} Abschnitte")
 print("Boot      Marker  Dauer  gesendet  angekommen  Verlust  RSSI min/mittel/max  Parent     Abrisse")
-prev_seq = {}
+prev_seq = {}  # boot -> letzte Nummer des vorigen Abschnitts
 for (boot, m), lst in seg.items():
     seqs = [int(r["seq"]) for r in lst]
+    # Verluste an der Grenze zweier Abschnitte zählen zum neuen Abschnitt
     first = prev_seq.get(boot, seqs[0] - 1) + 1
     sent = seqs[-1] - first + 1
     prev_seq[boot] = seqs[-1]
-    rssi = [int(r["rssi_avg"]) for r in lst if r["rssi_avg"] != "127"]
+    rssi = [int(r["rssi_avg"]) for r in lst if r["rssi_avg"] != "127"]  # 127 = unbekannt
     parents = sorted(set(r["parent"] for r in lst))
     dur = (int(lst[-1]["t_rx_ns"]) - int(lst[0]["t_rx_ns"])) / 1e9
     det = int(lst[-1]["detach"]) - int(lst[0]["detach"])

@@ -31,32 +31,44 @@
 #include "bu.h"
 
 #define CAP_BUF_BYTES (CONFIG_BRINGUP_CAP_BUF_KB * 1024u)
-#define CAP_LINE_BYTES 48u
+#define CAP_LINE_BYTES 48u /* Rohdaten je Zeile "CAP D" */
 
-/* Primärstrom je LSB in A, ohne Kalibrierung [Schätzung aus Nennwerten] */
+/**
+ * @brief Primärstrom je LSB aus den Nennwerten ausrechnen, ohne Kalibrierung [Schätzung].
+ *
+ * @return Strom in A je LSB
+ */
 static double lsb_amp(void)
 {
 	return ADS_LSB_NV_GAIN1 * 1e-9 * CONFIG_BRINGUP_CT_RATIO /
 	       (CONFIG_BRINGUP_BURDEN_MOHM / 1000.0);
 }
 
+/* Rohwerte, Ring aus Rahmen zu 3 Byte je gewähltem Kanal */
 static uint8_t cap_buf[CAP_BUF_BYTES] __aligned(4);
 
+/* Letzter Mitschnitt */
 static struct {
-	bool valid;
-	uint8_t mask;
-	uint8_t nch;
+	bool valid;         /* erst nach vollständigem Lauf gesetzt */
+	uint8_t mask;       /* gespeicherte Kanäle, Bit k = Kanal k */
+	uint8_t nch;        /* Anzahl der Kanäle in mask */
 	uint32_t frames;    /* gültige Rahmen im Puffer */
 	uint32_t start;     /* Index des ältesten Rahmens im Ring */
 	uint32_t pre;       /* Rahmen vor der Auslösung */
 	int32_t trig;       /* Index der Auslösung im ausgegebenen Strom, -1 = ohne */
-	uint32_t crc_err;
-	uint32_t clip;
+	uint32_t crc_err;   /* Rahmen mit falschem CRC, trotzdem gespeichert */
+	uint32_t clip;      /* Einzelwerte am Rand des 24-bit-Bereichs */
 	int32_t missed;     /* DRDY-Flanken minus gelesene Rahmen */
-	uint32_t period_ns;
-	uint32_t trig_ma;
+	uint32_t period_ns; /* Soll-Periode, nicht gemessen */
+	uint32_t trig_ma;   /* Auslöseschwelle in mA, 0 = ohne */
 } cap;
 
+/**
+ * @brief Gesetzte Bits zählen.
+ *
+ * @param[in] m Kanalmaske
+ * @return Anzahl der Kanäle, 0 bis 8
+ */
 static unsigned int popcount8(uint8_t m)
 {
 	unsigned int n = 0;
@@ -67,7 +79,11 @@ static unsigned int popcount8(uint8_t m)
 	return n;
 }
 
-/* FIFO des ADC leeren und den nächsten Rahmen abwarten (wie bu_ads_collect) */
+/**
+ * @brief FIFO des ADC leeren und den nächsten Rahmen abwarten (wie bu_ads_collect).
+ *
+ * @return 0 oder -EAGAIN, wenn 10 ms lang kein DRDY kommt
+ */
 static int cap_sync(void)
 {
 	(void)bu_ads_frame(ADS_CMD_NULL, NULL, 0, NULL);
@@ -76,6 +92,16 @@ static int cap_sync(void)
 	return bu_drdy_wait(10);
 }
 
+/**
+ * @brief `bu cap rms [ms]`: AC-Effektivwert, Spitze und Scheitelfaktor je Kanal zeigen.
+ *
+ * Umrechnung in A mit Nennwerten, unkalibriert. Vorher `bu ads init`.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente mit Kommando
+ * @param[in] argv argv[1] = Messdauer in ms (Standard 1000), auf 20 ms abgerundet
+ * @return 0 oder -ETIMEDOUT ohne Daten
+ */
 static int cmd_rms(const struct shell *sh, size_t argc, char **argv)
 {
 	uint32_t ms = (argc > 1) ? (uint32_t)strtoul(argv[1], NULL, 0) : 1000;
@@ -106,6 +132,22 @@ static int cmd_rms(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief `bu cap run <ms> [maske] [mA] [vor_ms] [timeout_s]`: Rohwerte in den RAM schreiben.
+ *
+ * Mit mA > 0 zuerst 100 ms Grundlinie (Last aus), dann läuft der Ring, bis ein Kanal um mehr als mA
+ * davon abweicht. Blockiert die Shell; ein früherer Mitschnitt geht verloren. Vorher `bu ads init`.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc Anzahl der Argumente mit Kommando, 2 bis 6
+ * @param[in] argv argv[1] = Länge in ms, argv[2] = Kanalmaske (Standard 0xFF), argv[3] = Schwelle
+ *            in mA Primärstrom (Standard 0 = sofort), argv[4] = Vorlauf in ms (Standard 200,
+ *            höchstens die halbe Länge), argv[5] = Wartezeit auf die Auslösung in s (Standard 60)
+ * @retval 0 Mitschnitt vollständig, Ausgabe mit `bu cap out`
+ * @retval -EINVAL Kanalmaske leer oder Länge passt nicht in den Puffer
+ * @retval -ETIMEDOUT kein DRDY oder keine Auslösung
+ * @retval -EIO DRDY oder SPI unterwegs ausgefallen
+ */
 static int cmd_run(const struct shell *sh, size_t argc, char **argv)
 {
 	uint32_t ms = (uint32_t)strtoul(argv[1], NULL, 0);
@@ -196,6 +238,7 @@ static int cmd_run(const struct shell *sh, size_t argc, char **argv)
 			}
 			if (trig_ma && crc_ok && cap.trig < 0 && n >= pre && abs(v - base[k]) > thr) {
 				cap.trig = (int32_t)n;
+				/* noch want - pre Rahmen; davor bleiben pre Rahmen im Ring */
 				stop_n = n + (want - pre);
 			}
 		}
@@ -227,6 +270,11 @@ static int cmd_run(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief Kopfzeile "CAP HDR" ausgeben; Schlüssel wie von capture.py erwartet.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ */
 static void print_header(const struct shell *sh)
 {
 	shell_print(sh,
@@ -237,6 +285,14 @@ static void print_header(const struct shell *sh)
 		    cap.trig_ma, cap.crc_err, cap.clip, cap.missed);
 }
 
+/**
+ * @brief `bu cap info`: Kopfzeile des letzten Mitschnitts zeigen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv unbenutzt
+ * @return 0, auch ohne Mitschnitt
+ */
 static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -249,10 +305,17 @@ static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
-/*
- * Ausgabe: Kopfzeile, dann Zeilen "CAP D <Offset hex> <48 Byte hex> <Summe hex>"
- * in zeitlicher Reihenfolge, dann "CAP END". Die Summe (16 bit, Bytes addiert)
- * erkennt verstümmelte Zeilen; tools/capture/capture.py prüft sie.
+/**
+ * @brief `bu cap out`: Mitschnitt als Hex-Zeilen ausgeben.
+ *
+ * Kopfzeile, dann Zeilen "CAP D <Offset hex> <48 Byte hex> <Summe hex>" in zeitlicher Reihenfolge,
+ * dann "CAP END". Die Summe (16 bit, Bytes addiert) erkennt verstümmelte Zeilen;
+ * tools/capture/capture.py prüft sie.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv unbenutzt
+ * @return 0 oder -ENODATA ohne Mitschnitt
  */
 static int cmd_out(const struct shell *sh, size_t argc, char **argv)
 {

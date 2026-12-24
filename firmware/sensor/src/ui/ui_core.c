@@ -46,7 +46,7 @@ enum ui_action ui_tick(struct ui_fsm *f, int64_t now)
 		if (now - since >= UI_STORAGE_MS && !f->used[UI_KEY_NEXT]) {
 			f->used[UI_KEY_NEXT] = true;
 			f->used[UI_KEY_OK] = true;
-			f->on = false;
+			f->on = false; /* used gesetzt: das Loslassen danach löst nichts mehr aus */
 			return UI_STORAGE;
 		}
 		return UI_NONE;

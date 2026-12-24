@@ -16,6 +16,11 @@
 static struct adc_dev dev;
 static struct adc_config cfg;
 
+/**
+ * @brief Vor jedem Test: Simulator im Reset-Zustand, Startwerte in cfg.
+ *
+ * @param[in] fixture unbenutzt
+ */
 static void before(void *fixture)
 {
 	ARG_UNUSED(fixture);
@@ -26,6 +31,12 @@ static void before(void *fixture)
 
 ZTEST_SUITE(adc, NULL, NULL, before, NULL, NULL);
 
+/**
+ * @brief CLOCK-Register, das zur Build-Konfiguration gehört.
+ *
+ * @param[in] mask freigegebene Kanäle
+ * @return erwarteter Registerwert
+ */
 static uint16_t expected_clock(uint8_t mask)
 {
 	return (uint16_t)((mask << 8) | ADS_CLOCK_XTAL_DIS |
@@ -104,6 +115,7 @@ ZTEST(adc, test_start_drdy_period_with_snapshot)
 	zassert_within(dev.drdy_period_ns, ADC_DRDY_PERIOD_NS, ADC_DRDY_PERIOD_NS / 200u);
 }
 
+/* Bestückter Oszillator passt nicht zum Build: alle Zeiten und Frequenzen wären falsch */
 ZTEST(adc, test_start_wrong_oscillator)
 {
 	/* +0,4 % liegt innerhalb der Toleranz von 1 % */
@@ -118,6 +130,7 @@ ZTEST(adc, test_start_wrong_oscillator)
 	zassert_equal(adc_start(&dev, &cfg), -ERANGE);
 }
 
+/* Sonst meldete jeder Rahmen nach einer gewollten Änderung einen Registerfehler */
 ZTEST(adc, test_regmap_flag_cleared_after_changes)
 {
 	uint8_t rx[ADS_FRAME_BYTES];

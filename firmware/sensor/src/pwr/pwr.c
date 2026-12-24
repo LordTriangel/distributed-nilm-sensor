@@ -13,9 +13,11 @@
 #include <zephyr/sys/poweroff.h>
 
 #include "acq.h"
+#include "det.h"
 #include "diag.h"
 #include "net.h"
 #include "pwr.h"
+#include "rec.h"
 #include "store.h"
 
 LOG_MODULE_REGISTER(pwr, LOG_LEVEL_INF);
@@ -26,7 +28,9 @@ LOG_MODULE_REGISTER(pwr, LOG_LEVEL_INF);
 #define BATT_LOW_PERIOD     K_MINUTES(30)
 #define EH_RETRY_MIN_MS     10000   /* EH_ON kann flattern */
 #define LAST_STATUS_MS      5000u
-#define VBAT_SMOOTH         4       /* gleitendes Mittel über etwa 4 min */
+/* det bemerkt den Stillstand nach 1 s; danach bis zu 32 Aufträge samt Löschen von Sektoren */
+#define DET_IDLE_MAX        K_MSEC(2500)
+#define REC_SYNC_MAX        K_SECONDS(5)
 
 /*
  * Eigene Workqueue mit niedriger Priorität: ein Startversuch blockiert bis
@@ -47,17 +51,19 @@ static struct gpio_callback eh_cb;
 
 static pwr_start_fn start_fn;
 static atomic_t analog = ATOMIC_INIT(PWR_ANALOG_UNKNOWN);
-static atomic_t fault_retries;
+static atomic_t fault_retries; /* schnelle Startversuche seit dem letzten Erfolg */
 
+/* lock schützt alles bis eh; Spinlock, weil auch eh_isr() zugreift */
 static struct k_spinlock lock;
 static struct pwr_in in;
 static enum pwr_state state;
-static uint32_t vbat_acc;             /* VBAT_SMOOTH-facher Mittelwert, 0 = leer */
+static uint32_t vbat_acc;             /* Zustand von pwr_vbat_smooth() */
 static int8_t temp_c;
+/* Erntezeit; Zeiten in ms wie k_uptime_get() */
 static struct {
-	bool on;
-	int64_t since, window;
-	int64_t on_ms;
+	bool on;               /* EH_ON zuletzt */
+	int64_t since, window; /* Beginn der laufenden Ernte, Beginn des Zeitfensters */
+	int64_t on_ms;         /* abgeschlossene Erntezeit im Fenster */
 } eh;
 
 static void retry_handler(struct k_work *work);
@@ -88,7 +94,9 @@ const char *pwr_analog_str(enum pwr_analog s)
 /**
  * @brief Akkuspannung, USB und Chiptemperatur lesen und glätten.
  *
- * Nach dem Ein- oder Ausstecken von USB beginnt die Glättung neu, denn das ist ein Spannungssprung.
+ * Die Glättung beginnt neu, wenn USB ein- oder ausgesteckt wurde (Spannungssprung). In AKKU_LEER
+ * gilt jeder Messwert für sich: Dort liegen 30 min dazwischen, ein Mittelwert über vier Messungen
+ * hielte die Einheit nach dem Laden noch Stunden aus.
  */
 static void read_sensors(void)
 {
@@ -110,17 +118,8 @@ static void read_sensors(void)
 	}
 
 	key = k_spin_lock(&lock);
-	if (mv > 0) {
-		/* nach einem Wechsel von USB neu beginnen, das ist ein Spannungssprung */
-		if (vbat_acc == 0u || in.vbus != (usb.val1 != 0)) {
-			vbat_acc = (uint32_t)mv * VBAT_SMOOTH;
-		} else {
-			vbat_acc += (uint32_t)mv - vbat_acc / VBAT_SMOOTH;
-		}
-	} else {
-		vbat_acc = 0;
-	}
-	in.vbat_mv = (uint16_t)(vbat_acc / VBAT_SMOOTH);
+	in.vbat_mv = pwr_vbat_smooth(&vbat_acc, (uint16_t)CLAMP(mv, 0, UINT16_MAX),
+				     state == PWR_ST_BATT_LOW || in.vbus != (usb.val1 != 0));
 	in.vbus = usb.val1 != 0;
 	temp_c = t;
 	k_spin_unlock(&lock, key);
@@ -204,7 +203,7 @@ static void enter(enum pwr_state next)
 		return;
 	}
 	LOG_INF("Zustand %s -> %s", pwr_state_str(old), pwr_state_str(next));
-	state_set(next);
+	state_set(next); /* zuerst: der letzte Status unten meldet schon den neuen Zustand */
 	if (next == PWR_ST_BATT_LOW) {
 		(void)k_work_cancel_delayable(&retry_work);
 		analog_shutdown();
@@ -214,6 +213,7 @@ static void enter(enum pwr_state next)
 		return;
 	}
 	if (old == PWR_ST_BATT_LOW) {
+		/* der Analogteil bleibt aus, bis der Startversuch gelingt */
 		net_radio(true, 0);
 		(void)k_work_reschedule_for_queue(&pwr_wq, &retry_work, K_SECONDS(1));
 	}
@@ -236,7 +236,7 @@ static void update_handler(struct k_work *work)
 	in.analog_was_ok |= in.analog == PWR_ANALOG_OK;
 	cur = in;
 	k_spin_unlock(&lock, key);
-	cur.provisioned = net_provisioned();
+	cur.provisioned = net_provisioned(); /* außerhalb der Sperre, gehört net */
 	enter(pwr_next_state(state, &cur));
 }
 
@@ -272,21 +272,33 @@ static void retry_handler(struct k_work *work)
 }
 
 /**
- * @brief LAGER ausführen: letzter Status, alles aus, System OFF. Kehrt nicht zurück.
+ * @brief LAGER ausführen: Messung beenden, Daten sichern, letzter Status, System OFF. Kehrt nicht
+ *     zurück.
  *
  * @param[in] work Workqueue-Eintrag, unbenutzt
  */
 static void storage_handler(struct k_work *work)
 {
+	int err;
+
 	ARG_UNUSED(work);
 	LOG_INF("LAGER: Taste OK weckt");
-	/* erst der letzte Status mit dem neuen Zustand, dann alles aus */
-	state_set(PWR_ST_STORAGE);
-	net_radio(false, LAST_STATUS_MS);
+	state_set(PWR_ST_STORAGE); /* zuerst: der letzte Status meldet schon den neuen Zustand */
 	(void)k_work_cancel_delayable(&retry_work);
 	(void)k_work_cancel_delayable(&measure_work);
 	analog_shutdown();
-	store_flush();
+	/*
+	 * Letzte Events und die angefangene RMS-Reihe liegen noch im RAM und wären nach System OFF
+	 * weg. Mit Zeitgrenze: Ein defekter Flash darf das Abschalten nicht verhindern. Erst danach
+	 * der Funk, so gehen sie mit etwas Glück noch mit dem letzten Status hinaus.
+	 */
+	err = det_idle_wait(DET_IDLE_MAX);
+	err |= rec_sync(REC_SYNC_MAX); /* auch wenn det hängt: sichern, was schon da ist */
+	if (err) {
+		LOG_WRN("nicht alle Messdaten vor LAGER gespeichert");
+	}
+	net_radio(false, LAST_STATUS_MS);
+	store_flush(); /* nach dem Funk: er kann noch Quittungen gebracht haben */
 	(void)pm_device_action_run(flash_dev, PM_DEVICE_ACTION_SUSPEND);
 	/* losgelassen, sonst weckt derselbe Tastendruck sofort wieder */
 	while (gpio_pin_get_dt(&btn_ok) > 0) {
@@ -339,6 +351,10 @@ void pwr_report_analog(enum pwr_analog s)
 		(void)k_work_cancel_delayable(&retry_work);
 		break;
 	case PWR_ANALOG_FAULT:
+		/*
+		 * DRDY kommt, also ist der Analogteil versorgt: Ein gestörter Registerzugriff
+		 * kann sich sofort geben. Erst danach der lange Abstand wie ohne Versorgung.
+		 */
 		if (atomic_inc(&fault_retries) < FAULT_QUICK_RETRIES) {
 			(void)k_work_reschedule_for_queue(&pwr_wq, &retry_work, FAULT_QUICK_DELAY);
 			break;
@@ -370,7 +386,7 @@ void pwr_info_get(struct pwr_info *info, bool reset_eh)
 	*info = (struct pwr_info){
 		.state = state, .analog = cur.analog, .vbat_mv = cur.vbat_mv, .eh_on = eh.on,
 		.temp_c = temp_c, .soc_pct = pwr_soc_pct(cur.vbat_mv, cur.vbus),
-		.flags = pwr_status_flags(&cur),
+		.flags = pwr_status_flags(state, &cur),
 		.eh_on_pct = now > eh.window ? (uint8_t)(on * 100 / (now - eh.window)) : 0u,
 	};
 	if (reset_eh) {

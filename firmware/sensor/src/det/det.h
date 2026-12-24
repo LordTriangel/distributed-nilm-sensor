@@ -3,6 +3,9 @@
  * prüft die Rahmen, führt den Rechenkern (det_core) und gibt Events,
  * 1-s-Werte und Rohdatenfenster an rec weiter.
  *
+ * Thread "det", präemptiv mit Priorität 1. main() startet ihn; die Abfragen
+ * unten kommen aus anderen Threads (Shell, ui, Status im net-Thread).
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -20,11 +23,23 @@
  */
 void det_start(void);
 
+/**
+ * @brief Nach dem Anhalten der Erfassung warten, bis det alles an rec übergeben hat.
+ *
+ * det bemerkt den Stillstand nach gut 1 s ohne Block. Es schließt dann offene Übergänge ab und gibt
+ * die letzten Events weiter; erst danach lohnt sich rec_sync().
+ *
+ * @param[in] timeout höchste Wartezeit, mehr als 1 s
+ * @return 0 oder -EAGAIN, wenn det noch Blöcke verarbeitet
+ */
+int det_idle_wait(k_timeout_t timeout);
+
+/** Stand der Erkennung für Status, Log und Shell. */
 struct det_info {
-	struct det_stats core;
-	uint32_t lost_blocks;  /* verworfene Blöcke: Lücken, Ankerfehler, zu langsam */
-	uint32_t max_us;       /* längste Rechenzeit eines Blocks */
-	float offset[DET_CH];  /* LSB */
+	struct det_stats core; /**< Zähler des Rechenkerns */
+	uint32_t lost_blocks;  /**< verworfene Blöcke: Lücken, Ankerfehler, zu langsam */
+	uint32_t max_us;       /**< längste Rechenzeit eines Blocks */
+	float offset[DET_CH];  /**< nachgeführter Offset je Kanal in LSB */
 };
 
 /**

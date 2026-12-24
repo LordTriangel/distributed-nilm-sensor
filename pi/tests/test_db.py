@@ -10,6 +10,7 @@ from nilm import db
 
 
 def test_connect_creates_both_files_with_wal(db_path: Path) -> None:
+    """Eine neue Datenbank hat beide Dateien, alle Tabellen und die Einstellungen aus Plan 6.2."""
     con = db.connect(db_path)
     assert con.execute("PRAGMA main.journal_mode").fetchone()[0] == "wal"
     assert con.execute("PRAGMA raw.journal_mode").fetchone()[0] == "wal"
@@ -26,6 +27,7 @@ def test_connect_creates_both_files_with_wal(db_path: Path) -> None:
 
 
 def test_reopen_keeps_data_and_version(db_path: Path) -> None:
+    """Erneutes Öffnen migriert nicht noch einmal und behält die Daten."""
     con = db.connect(db_path)
     with db.write_tx(con):
         db.ensure_boot(con, 7, 0xDEADBEEF, 1)
@@ -36,6 +38,7 @@ def test_reopen_keeps_data_and_version(db_path: Path) -> None:
 
 
 def test_newer_schema_is_refused(db_path: Path) -> None:
+    """Ein älteres Programm fasst eine Datenbank mit neuerem Schema nicht an."""
     db.connect(db_path).close()
     raw = sqlite3.connect(db_path)
     raw.execute(f"PRAGMA user_version = {db.SCHEMA_VERSION + 1}")
@@ -45,6 +48,7 @@ def test_newer_schema_is_refused(db_path: Path) -> None:
 
 
 def test_ensure_boot_creates_unit_and_boot_once(db_path: Path) -> None:
+    """Einheit und Epoche entstehen genau einmal; eine unbekannte Adresse löscht die alte nicht."""
     con = db.connect(db_path)
     with db.write_tx(con):
         a = db.ensure_boot(con, 3, 1, 100, "fd00::1")
@@ -57,6 +61,7 @@ def test_ensure_boot_creates_unit_and_boot_once(db_path: Path) -> None:
 
 
 def test_write_tx_rolls_back(db_path: Path) -> None:
+    """Ein Fehler in der Transaktion hinterlässt keine halben Daten."""
     con = db.connect(db_path)
     with pytest.raises(ZeroDivisionError), db.write_tx(con):
         db.ensure_boot(con, 1, 1, 1)
@@ -65,6 +70,7 @@ def test_write_tx_rolls_back(db_path: Path) -> None:
 
 
 def test_v_events_uses_assignment_valid_at_event_time(db_path: Path) -> None:
+    """Umklemmen deutet alte Events nicht um: es gilt die Zuordnung zur Zeit des Events."""
     con = db.connect(db_path)
     with db.write_tx(con):
         bp = db.ensure_boot(con, 1, 1, 0)

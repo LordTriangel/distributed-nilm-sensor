@@ -1,4 +1,6 @@
 /*
+ * Tastenlogik und Seitentexte (ui_core).
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -10,12 +12,24 @@
 static struct ui_fsm f;
 static char out[UI_ROWS][UI_COLS + 1];
 
+/**
+ * @brief Vor jedem Test: Anzeige aus, keine Taste gedrückt.
+ *
+ * @param[in] x unbenutzt
+ */
 static void before(void *x)
 {
 	ARG_UNUSED(x);
 	memset(&f, 0, sizeof(f));
 }
 
+/**
+ * @brief Taste 100 ms lang drücken.
+ *
+ * @param[in] k Taste
+ * @param[in] t Beginn in ms
+ * @return Aktion beim Loslassen
+ */
 static enum ui_action tap(enum ui_key k, int64_t t)
 {
 	zassert_equal(ui_key_event(&f, k, true, t), UI_NONE);
@@ -63,6 +77,7 @@ ZTEST(ui, test_storage_needs_both_keys_5s)
 	zassert_false(f.on);
 }
 
+/* Jede Zeile füllt die volle Breite, sonst bliebe auf dem OLED alter Text stehen */
 ZTEST(ui, test_render)
 {
 	struct ui_data d = {

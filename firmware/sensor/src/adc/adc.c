@@ -5,6 +5,8 @@
  * 3 Rahmen verwerfen, Global-Chop über CFG 0x0700. Ungeprüft: REG_CRC_EN,
  * RX_CRC_EN, GAIN/OCAL/GCAL-Schreiben, CHn_CFG.MUX (T-ADC-1).
  *
+ * Läuft im Thread des Aufrufers, siehe adc.h.
+ *
  * SPDX-License-Identifier: MIT
  */
 

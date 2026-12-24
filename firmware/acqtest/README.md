@@ -51,7 +51,7 @@ Modultest der Ankerauswertung (ohne Hardware): `west twister -T distributed-nilm
 | `acq sclk 2\|4\|8` | SCLK in MHz während der Kette (Konfiguration immer mit 2 MHz) |
 | `acq mode ring\|lin` | DMA-Ring mit Zeigerrücksetzung / linear |
 | `acq rxdelay 0..7` | SPIM `IFTIMING.RXDELAY` (Reset-Wert für SPIM23: 1) |
-| `acq probe` | ADC vorhanden? (DRDY, ID) |
+| `acq probe` | ADC über den Pin zurücksetzen, dann prüfen, ob er da ist (DRDY, ID). Der Reset löscht das Eingangs-CRC eines Laufs mit `acq cs 2` |
 | `acq run <ms> [maske]` | Lauf; Maske = gespeicherte Kanäle (Standard 0x07). Argumente wie `bu cap run`, Auslösung gibt es nicht (mA muss 0 sein) |
 | `acq info` | Ergebnis des letzten Laufs noch einmal |
 | `acq hist a1\|a2\|lat\|fit` | Histogramm in 1-µs-Klassen (nur besetzte Klassen) |
@@ -82,17 +82,18 @@ CAP DONE frames=40000 trig=-1 crc=0 clip=0 missed=0
 | `crc`, `rx_crc`, `reset` | Ausgangs-CRC falsch, STATUS.CRC_ERR, STATUS.RESET | 0 |
 | `drdy_miss` | Statuswort meldet nicht alle Kanäle neu | 0 [prüfen: Bedeutung der DRDY-Bits bei NULL-Rahmen] |
 | `regmap` | STATUS.REG_MAP | 0 [prüfen, siehe unten] |
-| `late` | Rahmen im Schutzblock (Zeiger zu spät zurückgesetzt) | 0 |
+| `late` | Rahmen im Schutzblock. `ring`: Zeiger zu spät zurückgesetzt; `lin`: DRDY nach dem letzten Block zu spät abgeschaltet | 0 |
 | `worker_late`, `queue_full` | Prüf-Thread zu langsam | 0 |
 | `isr_double` | IRQ mehr als einen Block verspätet | 0 |
 | `cnt_mismatch` | Blöcke, in denen im IRQ `drdy − end > 1` war (DRDY ohne END) | 0 |
 | `grtc_busy` | Blöcke ohne GRTC-Erfassung (`-EBUSY`) | a1: 0; a2: das ist Messgröße (c) |
-| `PTR seen/exp` | `DMA.RX.PTR` im IRQ nach Block 0 und 1 gegen die Erwartung „+30 Byte je Rahmen“ | gleich [prüfen]; Abweichung ist ein HINWEIS, kein Fehler, solange CRC und `late` stimmen |
+| `grtc_err` | andere Fehler beim Lesen der GRTC-Erfassung | 0 |
+| `PTR seen/exp` | `DMA.RX.PTR` im IRQ nach Block 0 und 1 gegen die Erwartung „+30 Byte je Rahmen“, in beiden Modi; 0 = Block kam nicht | gleich [prüfen]; Abweichung ist ein HINWEIS, kein Fehler, solange CRC und `late` stimmen |
 | `A1D` | A1_j − A1_(j−1) − Blockdauer in µs | Mittel ≈ −0,9 (X1 −44 ppm gegen die GRTC, Bring-Up-Protokoll 3.4), Werte −1/0 [Schätzung] |
 | `A2D` | dasselbe mit dem IRQ-Zeitstempel | Streuung einige µs ohne Funk [Schätzung] |
 | `LAT` | A2 − A1 | ≈ Transferdauer + IRQ-Latenz: 2 MHz ≈ 125–145 µs, 8 MHz ≈ 35–55 µs [Schätzung] |
 | `FIT` | Ausgleichsgerade über 50 A2-Werte minus A1 minus mittlere Latenz | Streuung ≤ 2 µs wäre gut genug für A2 [Schätzung] |
-| `VERDICT` | `ok` oder `FEHLER:` mit Liste (err, missed, crc/reset, late, irq, cnt, grtc_busy, a1_jitter) | ok |
+| `VERDICT` | `ok` oder `FEHLER:` mit Liste (err, missed, crc/reset, late, irq, cnt, grtc_busy, grtc_err, a1_jitter). `grtc_busy` und `a1_jitter` zählen nur bei `acq anchor a1` | ok |
 
 ## Ablauf an Einheit 01 (Noah/gemini)
 

@@ -15,6 +15,9 @@
 
 struct sim_ads sim;
 
+/**
+ * @brief Register und Flags wie nach einem Reset des ADC setzen, Reset zählen.
+ */
 static void regs_reset(void)
 {
 	memset(sim.regs, 0, sizeof(sim.regs));
@@ -41,6 +44,11 @@ void sim_ads_init(void)
 	sim.resets = 0;
 }
 
+/**
+ * @brief Statuswort aus dem aktuellen Zustand bilden.
+ *
+ * @return Inhalt des STATUS-Registers
+ */
 static uint16_t status(void)
 {
 	uint16_t st = ADS_MODE_WLEN_24; /* WLENGTH = 01 (Bits 9:8) wie im Registerdump 0x01ff */
@@ -58,6 +66,12 @@ static uint16_t status(void)
 	return st;
 }
 
+/**
+ * @brief Messwert eines Kanals: Offset, dazu der Sinus, wenn der Eingang nicht kurzgeschlossen ist.
+ *
+ * @param[in] k Kanal 0 bis 7
+ * @return Wert in LSB
+ */
 static int32_t channel_value(unsigned int k)
 {
 	bool shorted = (sim.regs[ADS_REG_CH_CFG(k)] & ADS_CHCFG_MUX_MSK) == ADS_CHCFG_MUX_SHORTED;
@@ -71,6 +85,12 @@ static int32_t channel_value(unsigned int k)
 	return v;
 }
 
+/**
+ * @brief 24-bit-Wort in den Rahmen schreiben, MSB zuerst.
+ *
+ * @param[out] p Ziel
+ * @param[in] w24 Wert in den unteren 24 Bit
+ */
 static void put_word(uint8_t *p, uint32_t w24)
 {
 	p[0] = (uint8_t)(w24 >> 16);
@@ -78,6 +98,11 @@ static void put_word(uint8_t *p, uint32_t w24)
 	p[2] = (uint8_t)w24;
 }
 
+/**
+ * @brief Rahmen des ADC bauen: Antwort auf den vorigen Befehl, acht Kanäle, CRC.
+ *
+ * @param[out] rx Rahmen, ADS_FRAME_BYTES Byte
+ */
 static void build_output(uint8_t *rx)
 {
 	uint16_t crc;
@@ -90,6 +115,13 @@ static void build_output(uint8_t *rx)
 	put_word(&rx[ADS_WORD_BYTES * (ADS_FRAME_WORDS - 1u)], (uint32_t)crc << 8);
 }
 
+/**
+ * @brief Eingangs-CRC eines Befehls prüfen; es steht im Wort nach Befehl und Daten.
+ *
+ * @param[in] tx empfangener Rahmen
+ * @param[in] data_words Datenworte hinter dem Befehl
+ * @return true, wenn es stimmt
+ */
 static bool input_crc_ok(const uint8_t *tx, unsigned int data_words)
 {
 	unsigned int words = 1u + data_words;
@@ -97,6 +129,12 @@ static bool input_crc_ok(const uint8_t *tx, unsigned int data_words)
 	return ads_crc16(tx, words * ADS_WORD_BYTES, 0xFFFFu) == ads_word16(tx, words);
 }
 
+/**
+ * @brief Register schreiben, mit den Nebenwirkungen von MODE.
+ *
+ * @param[in] addr Registeradresse
+ * @param[in] val neuer Inhalt
+ */
 static void reg_write(uint8_t addr, uint16_t val)
 {
 	if (addr == ADS_REG_MODE) {
@@ -115,6 +153,11 @@ static void reg_write(uint8_t addr, uint16_t val)
 	}
 }
 
+/**
+ * @brief Befehl ausführen; die Antwort geht erst mit dem nächsten Rahmen hinaus.
+ *
+ * @param[in] tx Rahmen des Moduls adc
+ */
 static void execute(const uint8_t *tx)
 {
 	uint16_t cmd = ads_word16(tx, 0);
@@ -153,6 +196,15 @@ static void execute(const uint8_t *tx)
 	}
 }
 
+/**
+ * @brief adc_bus.xfer: einen Rahmen austauschen.
+ *
+ * @param[in] bus unbenutzt
+ * @param[in] tx gesendeter Rahmen
+ * @param[out] rx empfangener Rahmen
+ * @param[in] len Länge, nur ADS_FRAME_BYTES erlaubt
+ * @return 0 oder -EINVAL
+ */
 static int bus_xfer(const struct adc_bus *bus, const uint8_t *tx, uint8_t *rx, size_t len)
 {
 	(void)bus;
@@ -169,16 +221,33 @@ static int bus_xfer(const struct adc_bus *bus, const uint8_t *tx, uint8_t *rx, s
 	return 0;
 }
 
+/**
+ * @brief Eingestellte DRDY-Periode.
+ *
+ * @return Periode in ns
+ */
 static uint32_t period_ns(void)
 {
 	return sim.period_ns ? sim.period_ns : ADC_DRDY_PERIOD_NS;
 }
 
+/**
+ * @brief Prüfen, ob der ADC gerade wandelt, also DRDY kommt.
+ *
+ * @return true, wenn ja
+ */
 static bool converting(void)
 {
 	return sim.analog_on && sim.clk_on && !sim.sync_low && !sim.standby;
 }
 
+/**
+ * @brief adc_bus.drdy_wait: Zeit bis zur nächsten Flanke oder bis zum Ablauf vorstellen.
+ *
+ * @param[in] bus unbenutzt
+ * @param[in] timeout_us höchste Wartezeit in us
+ * @return 0 oder -EAGAIN
+ */
 static int bus_drdy_wait(const struct adc_bus *bus, uint32_t timeout_us)
 {
 	(void)bus;
@@ -192,6 +261,13 @@ static int bus_drdy_wait(const struct adc_bus *bus, uint32_t timeout_us)
 	return 0;
 }
 
+/**
+ * @brief adc_bus.drdy_snapshot: Zählerstand der Flanken mit Zeit.
+ *
+ * @param[in] bus unbenutzt
+ * @param[out] edges Flanken insgesamt
+ * @param[out] t_us simulierte Zeit in us
+ */
 static void bus_drdy_snapshot(const struct adc_bus *bus, uint32_t *edges, uint64_t *t_us)
 {
 	(void)bus;
@@ -199,17 +275,34 @@ static void bus_drdy_snapshot(const struct adc_bus *bus, uint32_t *edges, uint64
 	*t_us = sim.now_us;
 }
 
+/**
+ * @brief adc_bus.now_us: simulierte Zeit.
+ *
+ * @param[in] bus unbenutzt
+ * @return Zeit in us
+ */
 static uint64_t bus_now_us(const struct adc_bus *bus)
 {
 	(void)bus;
 	return sim.now_us;
 }
 
+/**
+ * @brief adc_bus.drdy_clear: nichts zu tun, der Simulator merkt sich keine Flanke.
+ *
+ * @param[in] bus unbenutzt
+ */
 static void bus_drdy_clear(const struct adc_bus *bus)
 {
 	(void)bus;
 }
 
+/**
+ * @brief adc_bus.sync_set: die Pulslänge entscheidet über Reset oder Synchronisation.
+ *
+ * @param[in] bus unbenutzt
+ * @param[in] low true = Pin auf Low
+ */
 static void bus_sync_set(const struct adc_bus *bus, bool low)
 {
 	(void)bus;
@@ -227,12 +320,24 @@ static void bus_sync_set(const struct adc_bus *bus, bool low)
 	sim.sync_low = low;
 }
 
+/**
+ * @brief adc_bus.clk_en_set: Oszillator X1 schalten.
+ *
+ * @param[in] bus unbenutzt
+ * @param[in] on true = ein
+ */
 static void bus_clk_en_set(const struct adc_bus *bus, bool on)
 {
 	(void)bus;
 	sim.clk_on = on;
 }
 
+/**
+ * @brief adc_bus.delay_us: simulierte Zeit vorstellen.
+ *
+ * @param[in] bus unbenutzt
+ * @param[in] us Dauer in us
+ */
 static void bus_delay_us(const struct adc_bus *bus, uint32_t us)
 {
 	(void)bus;

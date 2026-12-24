@@ -1,4 +1,6 @@
 /*
+ * Ankerauswertung, Beschreibung in anchor_stats.h.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -45,6 +47,7 @@ void as_hist_mean_std(const struct as_hist *h, double *mean, double *std)
 	if (h->n < 2u) {
 		return;
 	}
+	/* Verschiebungssatz; Rundung kann var knapp unter 0 drücken, deshalb die Abfrage unten */
 	double var = ((double)h->sumsq - (double)h->n * *mean * *mean) / (double)(h->n - 1u);
 
 	*std = var > 0.0 ? sqrt(var) : 0.0;

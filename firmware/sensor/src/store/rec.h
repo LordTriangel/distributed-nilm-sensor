@@ -2,7 +2,8 @@
  * Schreiber zwischen det und store: nimmt Events, 1-s-Werte und
  * Rohdatenfenster entgegen und legt sie in einem eigenen Thread in den
  * Flash. Löschen und Schreiben dauern bis zu einigen 100 ms; so lange darf
- * die Erkennung nicht warten (ein Block kommt alle 20 ms).
+ * die Erkennung nicht warten (ein Block kommt alle 20 ms). Der Thread läuft
+ * unterbrechbar mit Priorität 3, also hinter det und vor net.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -11,6 +12,7 @@
 #define NILM_REC_H
 
 #include <stdint.h>
+#include <zephyr/kernel.h>
 
 #include "det_core.h"
 #include "proto/nilm_proto.h"
@@ -41,6 +43,17 @@ void rec_rms(uint64_t t_us, const uint16_t ma[NILM_N_CH], uint8_t ch_mask);
  * @brief Angefangene RMS-Reihe sofort schreiben lassen (Messung angehalten). Blockiert nie.
  */
 void rec_flush(void);
+
+/**
+ * @brief Alle wartenden Aufträge und die angefangene RMS-Reihe schreiben und darauf warten.
+ *
+ * Vor dem Abschalten, wenn der Flash danach nicht mehr erreichbar ist. Nur aus einem Thread; nicht
+ * mehrfach gleichzeitig.
+ *
+ * @param[in] timeout höchste Wartezeit
+ * @return 0 oder -EAGAIN, wenn das Schreiben länger dauert
+ */
+int rec_sync(k_timeout_t timeout);
 
 /**
  * @brief Verworfene Aufträge zählen (Warteschlange war voll).

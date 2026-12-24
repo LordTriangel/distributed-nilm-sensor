@@ -2,6 +2,10 @@
 """Auswertung eines Messlaufs von mt_server.py (nur Standardbibliothek).
 
 Aufruf: python mt_analyze.py <Verzeichnis> [--json]
+
+Liest sync.csv, ev.csv und hb.csv. Zuerst entsteht je Einheit und Neustart (unit, boot) ein
+Zeitmodell aus dem Zeitabgleich, damit werden dann die Zeitstempel der Ereignisse in Pi-Zeit
+umgerechnet. Mit --json landen die Kennwerte zusätzlich in <Verzeichnis>/summary.json.
 """
 import csv
 import json
@@ -15,6 +19,14 @@ d = sys.argv[1]
 
 
 def rows(name):
+    """Eine CSV-Datei des Messlaufs lesen.
+
+    Args:
+        name: Dateiname im Verzeichnis des Laufs.
+
+    Returns:
+        Zeilen als dict (alle Werte Text); leere Liste, wenn die Datei fehlt.
+    """
     p = os.path.join(d, name)
     if not os.path.exists(p):
         return []
@@ -23,6 +35,15 @@ def rows(name):
 
 
 def pct(v, p):
+    """Perzentil mit linearer Interpolation zwischen den Nachbarwerten.
+
+    Args:
+        v: Werte, unsortiert.
+        p: Perzentil 0 bis 100.
+
+    Returns:
+        Wert in der Einheit von v, NaN bei leerer Liste.
+    """
     if not v:
         return float("nan")
     s = sorted(v)
@@ -32,6 +53,15 @@ def pct(v, p):
 
 
 def stats(v, unit=""):
+    """Kennwerte einer Messreihe als Textzeile (Gegenstück für JSON: sdict).
+
+    Args:
+        v: Werte.
+        unit: Einheit, wird unverändert angehängt.
+
+    Returns:
+        Anzahl, Minimum, Median, Mittel, Standardabweichung (Grundgesamtheit), p95, p99, Maximum.
+    """
     if not v:
         return "n=0"
     m = sum(v) / len(v)
@@ -41,6 +71,7 @@ def stats(v, unit=""):
 
 
 def sdict(v):
+    """Dieselben Kennwerte wie stats als dict für summary.json; bei leerer Liste nur ``n``."""
     if not v:
         return {"n": 0}
     m = sum(v) / len(v)
@@ -49,14 +80,15 @@ def sdict(v):
             "p95": pct(v, 95), "p99": pct(v, 99), "max": max(v)}
 
 
-res = {}
-out = []
+res = {}  # Kennwerte für summary.json
+out = []  # Textzeilen, am Ende in einem Stück ausgegeben
 P = out.append
 
 # ---------- Zeitabgleich ----------
+# t1 bis t3 stehen in der Zeile der Anfrage, t4 kommt erst mit einem späteren Paket (prev_seq).
 sync = rows("sync.csv")
-req = {}
-t4 = {}
+req = {}  # (unit, boot, seq) -> (t1_us, t2_ns, t3_ns)
+t4 = {}   # (unit, boot, seq) -> t4_us
 for r in sync:
     k = (int(r["unit"]), int(r["boot"]))
     if r["type"] == "1":
@@ -70,24 +102,26 @@ n_req = defaultdict(int)
 for k, (t1, t2, t3) in req.items():
     n_req[k[:2]] += 1
     if k in t4 and t4[k] > t1:
-        rtt = (t4[k] - t1) - (t3 - t2) / 1000
+        rtt = (t4[k] - t1) - (t3 - t2) / 1000  # µs, ohne die Bearbeitungszeit im Pi
         exch[k[:2]].append((t1, t2, t3, t4[k], rtt))
 
-models = {}
+models = {}  # (unit, boot) -> (Stützpunkte, Mittel x, Mittel y, Steigung in ns je µs)
 for k, ex in sorted(exch.items()):
     ex.sort()
     bursts = [[ex[0]]]
     for e in ex[1:]:
-        if e[0] - bursts[-1][-1][0] > 3_000_000:
+        if e[0] - bursts[-1][-1][0] > 3_000_000:  # Pause über 3 s: neue Serie
             bursts.append([])
         bursts[-1].append(e)
+    # Je Serie zählt nur der Austausch mit der kürzesten Laufzeit: er hat am wenigsten gewartet,
+    # sein Fehler durch ungleiche Hin- und Rückwege ist höchstens die halbe Laufzeit.
     anchors = []
     for b in bursts:
         t1, t2, t3, t4_, rtt = min(b, key=lambda e: e[4])
         anchors.append(((t1 + t4_) / 2, (t2 + t3) / 2, rtt))  # us Einheit, ns Pi
     med = pct([a[2] for a in anchors], 50)
-    good = [a for a in anchors if a[2] <= 3 * med] or anchors
-    # Gesamtgerade (kleinste Quadrate)
+    good = [a for a in anchors if a[2] <= 3 * med] or anchors  # Serien mit Ausreißer weglassen
+    # Gesamtgerade (kleinste Quadrate); 1000 ns je µs = gleich schnelle Uhren
     n = len(good)
     mx = sum(a[0] for a in good) / n
     my = sum(a[1] for a in good) / n
@@ -117,7 +151,15 @@ for k, ex in sorted(exch.items()):
 
 
 def to_pi_ns(k, t_us):
-    """Einheitenzeit -> Pi-Zeit, stückweise linear, außen mit der Gesamtgeraden."""
+    """Einheitenzeit -> Pi-Zeit, stückweise linear, außen mit der Gesamtgeraden.
+
+    Args:
+        k: (unit, boot); jede Epoche hat ihre eigene Uhr und damit ihr eigenes Modell.
+        t_us: Einheitenzeit in µs.
+
+    Returns:
+        Pi-Zeit in ns seit 1970, None ohne Zeitabgleich in dieser Epoche.
+    """
     if k not in models:
         return None
     good, mx, my, slope = models[k]
@@ -133,8 +175,8 @@ def to_pi_ns(k, t_us):
 
 # ---------- Ereignisse ----------
 ev = rows("ev.csv")
-first = {}
-att = defaultdict(list)
+first = {}                # (unit, boot, seq) -> Zeile des ersten Empfangs
+att = defaultdict(list)   # (unit, boot, seq) -> Versuchsnummern in der Reihenfolge des Empfangs
 for r in ev:
     k = (int(r["unit"]), int(r["boot"]), int(r["seq"]))
     att[k].append(int(r["attempt"]))
@@ -175,6 +217,7 @@ for k, lst in sorted(by_unit.items()):
         "latency_ms": sdict(lat), "latency_first_try_ms": sdict(lat0)}
 
 # ---------- Vergleich zweier Knoten an derselben Flanke ----------
+# Quelle 1 = Generator (Pin-Ausgang), 2 = Eingang; beide Pins sind miteinander verbunden.
 gen = sorted((p, u) for u, l in ev_pi.items() for (p, s, _, _) in l if s == 1)
 inp = sorted((p, u) for u, l in ev_pi.items() for (p, s, _, _) in l if s == 2)
 if gen and inp:
@@ -185,7 +228,7 @@ if gen and inp:
         i = bisect_right(xs, p)
         cand = [xs[j] for j in (i - 1, i) if 0 <= j < len(xs)]
         best = min(cand, key=lambda x: abs(x - p))
-        if abs(best - p) < 400e6:
+        if abs(best - p) < 400e6:  # 400 ms, sonst gilt die Flanke als verloren
             diffs.append((best - p) / 1e6)
         else:
             unmatched += 1
@@ -209,17 +252,18 @@ for r in hb:
     hbu[(int(r["unit"]), int(r["boot"]))].append(r)
 for k, lst in sorted(hbu.items()):
     seqs = [int(r["seq"]) for r in lst]
+    # Die Einheit nummeriert nur Herzschläge, die sie im Netz sendet: Abrisse zählen nicht als Verlust.
     sent = max(seqs) - min(seqs) + 1
     t = [int(r["t_rx_ns"]) / 1e9 for r in lst]
     gaps = [b - a for a, b in zip(t, t[1:])]
-    med = pct(gaps, 50) if gaps else 1.0
+    med = pct(gaps, 50) if gaps else 1.0  # tatsächlicher Takt; einzelne Verluste sind keine Lücke
     outages = [(a, b - a) for a, b in zip(t, t[1:]) if b - a > max(3.5 * med, 3.5)]
-    parents = []
+    parents = []  # Wechsel von Rolle oder Parent mit Zeitpunkt
     for r in lst:
         st = (r["role"], r["sleepy"], r["rloc16"], r["parent"])
         if not parents or parents[-1][1] != st:
             parents.append((int(r["t_rx_ns"]) / 1e9, st))
-    rssi = [int(r["rssi_avg"]) for r in lst if r["rssi_avg"] != "127"]
+    rssi = [int(r["rssi_avg"]) for r in lst if r["rssi_avg"] != "127"]  # 127 = unbekannt
     last = lst[-1]
     P(f"\n== Herzschlag Einheit {k[0]} boot {k[1]:08x} ==")
     P(f"gesendet (seq-Spanne) {sent}, angekommen {len(set(seqs))}, "

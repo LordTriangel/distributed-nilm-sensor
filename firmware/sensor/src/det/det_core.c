@@ -15,17 +15,17 @@
 #include "det_core.h"
 #include "proto/nilm_proto.h"
 
-#define SETTLE_N           5u
-#define ARM_MAX            5u
-#define START_RUN          4u
-#define SPIKE_FACTOR       3.0f
-#define SIGMA_FACTOR       6.0f
-#define STEP_FRACTION      0.2f
-#define BACKTRACK_FRACTION 0.01f
-#define DISCARD_FACTOR     0.8f
-#define OFFSET_TAU_S       30.0f
-#define SLOW_N             100u
-#define SLOW_SETTLE_N      50u
+#define SETTLE_N           5u     /* Halbschritte Ruhe, dann ist der Übergang zu Ende */
+#define ARM_MAX            5u     /* höchstens so lange auf das Maximum der Differenz warten */
+#define START_RUN          4u     /* Beginn: so viele Werte in Folge über der Schwelle ... */
+#define SPIKE_FACTOR       3.0f   /* ... oder ein einzelner so weit darüber (Ladestromspitze) */
+#define SIGMA_FACTOR       6.0f   /* Schwelle der Startsuche: Vielfaches der Rauschstreuung, */
+#define STEP_FRACTION      0.2f   /* mindestens aber dieser Anteil der Sprunghöhe */
+#define BACKTRACK_FRACTION 0.01f  /* dasselbe für das Zurückgehen bis zum Rauschen */
+#define DISCARD_FACTOR     0.8f   /* bleibende Änderung unter 0,8 * Schwelle: verworfen */
+#define OFFSET_TAU_S       30.0f  /* Zeitkonstante der Offset-Nachführung in s */
+#define SLOW_N             100u   /* Abstand des langsamen Vergleichs in Halbschritten (1 s) */
+#define SLOW_SETTLE_N      50u    /* Ruhe nach einem langsamen Übergang (0,5 s) */
 #define FULL_SCALE         ((1 << 23) - 1)
 #define SQRT2F             1.41421356f
 
@@ -306,6 +306,7 @@ static void finish(struct det_core *d, uint32_t ch, uint32_t h, uint8_t flags, b
 {
 	struct det_chan *c = &d->ch[ch];
 	uint32_t n = c->slow ? SLOW_SETTLE_N : SETTLE_N;
+	/* Eine Lücke kann den Übergang beenden, bevor SETTLE_N Werte da sind */
 	uint32_t m = h + 1u < SETTLE_N ? h + 1u : SETTLE_N;
 	float i_post = rms_mean(c, h + 1u - m, m);
 	struct det_slot *s = c->slot;
@@ -313,6 +314,10 @@ static void finish(struct det_core *d, uint32_t ch, uint32_t h, uint8_t flags, b
 
 	c->trans = false;
 	c->slot = NULL;
+	/*
+	 * Die Ruhewerte, die den Übergang beendet haben, sind schon Vorgeschichte für den nächsten
+	 * Vergleich. Nach einer Zeitüberschreitung war nichts ruhig: von vorn beginnen.
+	 */
 	c->quiet_from = timeout ? h + 1u : h + 1u - n;
 	if (fabsf(i_post - c->i_pre) < DISCARD_FACTOR * threshold(d, ch, c->i_pre, i_post)) {
 		d->stats.discarded++;
@@ -325,6 +330,10 @@ static void finish(struct det_core *d, uint32_t ch, uint32_t h, uint8_t flags, b
 	ev.t_start_us = c->t_start_us;
 	ev.dur_ms = DET_DUR_TIMEOUT;
 	if (!timeout) {
+		/*
+		 * Ruhig waren die Effektivwerte h - n + 1 bis h. Jeder reicht 20 ms zurück, der
+		 * erste beginnt also mit dem Halbschritt h - n: dort endet der Übergang.
+		 */
 		uint32_t end = (h - n) * d->r.n_half;
 		uint64_t len = end > c->start_k ? end - c->start_k : 0u;
 
@@ -341,6 +350,7 @@ static void finish(struct det_core *d, uint32_t ch, uint32_t h, uint8_t flags, b
 		emit(d, &ev, NULL);
 		return;
 	}
+	/* Endet der Übergang vor dem Fenster, gibt slots_feed() später beides zusammen ab */
 	s->ev = ev;
 	s->has_event = true;
 	if (s->state == DET_SLOT_FULL) {
@@ -351,6 +361,12 @@ static void finish(struct det_core *d, uint32_t ch, uint32_t h, uint8_t flags, b
 /**
  * @brief Pegelvergleich (DSC) am Halbschritt h: Mittel der letzten w Werte gegen w Werte vor der
  *     Lücke g.
+ *
+ *     h - span            h + 1 - w     h
+ *        |-- w: vorher --|- g -|-- w: nachher --|        span = 2 * w + g - 1
+ *
+ * Die Lücke hält den Einschaltstoß aus beiden Mitteln heraus: Bei einem Sprung ist die Differenz am
+ * größten, wenn er genau in die Lücke fällt.
  *
  * @param[in] d Zustand des Rechenkerns
  * @param[in] ch Kanal 0 bis 7
@@ -392,6 +408,11 @@ static void transition(struct det_core *d, uint32_t ch, uint32_t h)
 	float diff, pre, thr;
 
 	c->i_os = fmaxf(c->i_os, rms_at(c, h));
+	/*
+	 * Zweiter Schaltvorgang im selben Übergang: Der Vergleich war schon wieder unter der
+	 * Schwelle und überschreitet sie erneut in dieselbe Richtung. begin() setzt above, damit
+	 * die auslösende Flanke selbst nicht zählt.
+	 */
 	if (dsc(d, ch, h, &diff, &pre, &thr)) {
 		bool above = fabsf(diff) > thr && (diff > 0.0f) == (c->best > 0.0f);
 
@@ -400,6 +421,7 @@ static void transition(struct det_core *d, uint32_t ch, uint32_t h)
 		}
 		c->above = above;
 	}
+	/* Das Ruhefenster muss ganz hinter dem Beginn liegen, sonst zählte der alte Pegel mit */
 	if (h > n + c->start_h) {
 		float lo = rms_at(c, h), hi = lo;
 
@@ -423,6 +445,9 @@ static void transition(struct det_core *d, uint32_t ch, uint32_t h)
 /**
  * @brief Genauen Beginn im Differenzsignal zur Vorperiode suchen (Plan 4.5 Punkt 5).
  *
+ * e[k] = x[k] - x[k - Periode] hebt jede gleichbleibende Last auf; übrig bleiben Rauschen und die
+ * neue Last. Vor lo muss noch eine ruhige Periode im Ring liegen, aus ihr kommt die Streuung.
+ *
  * @param[in] d Zustand des Rechenkerns
  * @param[in] c Kanalzustand; best ist die erkannte Stufe
  * @param[in] lsb Primärstrom je LSB in mA
@@ -439,6 +464,10 @@ static bool find_start(const struct det_core *d, const struct det_chan *c, float
 	float sq = 0.0f, sigma, low, thr;
 
 #define E_AT(k) (fabsf((float)(raw_at(d, c, (k)) - raw_at(d, c, (k) - per))) * lsb)
+	/*
+	 * Streuung an Ort und Stelle schätzen, nicht als feste Konstante: Weicht die Netzfrequenz
+	 * von 50 Hz ab, lässt eine große Grundlast in e einen Rest, der wie Rauschen wirkt.
+	 */
 	for (uint32_t k = lo - per; k < lo; k++) {
 		float e = E_AT(k);
 
@@ -454,6 +483,11 @@ static bool find_start(const struct det_core *d, const struct det_chan *c, float
 		if (run == START_RUN || e > SPIKE_FACTOR * thr) {
 			uint32_t i = k - (run - 1u), j = i;
 
+			/*
+			 * Der Strom beginnt oft nahe null und erreicht die Schwelle erst später:
+			 * zurückgehen, solange e über dem Rauschen liegt. Kurze Unterbrechungen
+			 * (Nulldurchgänge) bis 1/8 Halbschritt werden übersprungen.
+			 */
 			while (j > lo && i - j <= d->r.n_half / 8u) {
 				j--;
 				if (E_AT(j) > low) {
@@ -491,6 +525,7 @@ static void begin(struct det_core *d, uint32_t ch, uint32_t h, uint32_t first_h)
 	for (uint32_t i = first_h; i <= h; i++) {
 		c->i_os = fmaxf(c->i_os, rms_at(c, i));
 	}
+	/* Die Werte zwischen Beginn und Auslösung sind schon vorbei: aus dem Ring nachholen */
 	track(d, ch, c->start_k, k_end);
 	c->slot = slot_open(d, ch, c->start_k, k_end);
 	transition(d, ch, h);
@@ -509,6 +544,11 @@ static void begin(struct det_core *d, uint32_t ch, uint32_t h, uint32_t first_h)
 static void trigger(struct det_core *d, uint32_t ch, uint32_t h)
 {
 	struct det_chan *c = &d->ch[ch];
+	/*
+	 * Weiter zurück liegt nur das Fenster "vorher" des Vergleichs, und das gilt als ruhig.
+	 * Mit w + g <= 8, ARM_MAX und der Periode für die Streuung braucht die Suche höchstens 16
+	 * der 20 Halbschritte im Ring (det_params_ok(), DET_RING_HALVES).
+	 */
 	uint32_t lo = (c->arm_h - d->p.w - d->p.g) * d->r.n_half;
 
 	c->slow = false;
@@ -518,11 +558,15 @@ static void trigger(struct det_core *d, uint32_t ch, uint32_t h)
 		c->flags = NILM_EVF_TIME_COARSE;
 	}
 	c->start_h = c->start_k / d->r.n_half;
+	/* rms[start_h] enthält noch 10 ms von vorher, deshalb zählt erst der nächste zu i_os */
 	begin(d, ch, h, c->start_h + 1u < h ? c->start_h + 1u : h);
 }
 
 /**
  * @brief Langsamer Vergleich über 1 s für Sanftanläufe, die der DSC nicht sieht.
+ *
+ * Der DSC vergleicht nur über w + g Halbschritte (50 ms). Steigt der Strom langsamer als eine
+ * Schwelle in dieser Zeit, bliebe das Einschalten unsichtbar und nur das Ausschalten käme an.
  *
  * @param[in,out] d Zustand des Rechenkerns
  * @param[in] ch Kanal 0 bis 7
@@ -544,6 +588,10 @@ static void slow_check(struct det_core *d, uint32_t ch, uint32_t h)
 	if (fabsf(now - pre) <= thr) {
 		return;
 	}
+	/*
+	 * Beginn grob auf 10 ms: erste w Werte in Folge, die um ein Viertel der Schwelle vom alten
+	 * Pegel abweichen. Bei voller Schwelle läge er bei einer flachen Rampe viel zu spät.
+	 */
 	for (uint32_t i = lo + w; i <= h; i++) {
 		run = fabsf(rms_at(c, i) - pre) > thr / 4.0f ? run + 1u : 0u;
 		if (run == w) {
@@ -605,7 +653,7 @@ static void idle(struct det_core *d, uint32_t ch, uint32_t h)
 		return; /* Ring reicht noch nicht für die Startsuche */
 	}
 	if (c->has_gap_level) {
-		after_gap(d, ch, h);
+		after_gap(d, ch, h); /* einmal je Lücke, sobald ein ruhiger Pegel vorliegt */
 	}
 	if (!dsc(d, ch, h, &diff, &pre, &thr)) {
 		return;
@@ -621,6 +669,11 @@ static void idle(struct det_core *d, uint32_t ch, uint32_t h)
 		}
 		return;
 	}
+	/*
+	 * Erst auslösen, wenn die Differenz nicht mehr wächst: Dann liegt der Sprung in der Lücke
+	 * zwischen den Fenstern und best ist die volle Stufe, die find_start() als Maß braucht.
+	 * Eine lange Rampe hat kein Maximum, deshalb die Grenze ARM_MAX.
+	 */
 	if (fabsf(diff) > fabsf(c->best) && h - c->arm_h < ARM_MAX) {
 		c->best = diff;
 		return;
@@ -663,13 +716,14 @@ bool det_params_ok(const struct det_params *p)
  */
 static void restart(struct det_core *d)
 {
+	/* Ab hier beginnen h und k bei 0; die Ringe laufen über d->total weiter */
 	d->base = d->total;
 	d->n1s = 0;
 	for (uint32_t i = 0; i < DET_CH; i++) {
 		struct det_chan *c = &d->ch[i];
 
 		c->sq1s = 0.0f;
-		c->quiet_from = 1;
+		c->quiet_from = 1; /* rms[0] hat nur 10 ms statt 20 ms, er zählt nicht mit */
 		c->armed = false;
 		c->trans = false;
 		c->slot = NULL;
@@ -779,6 +833,10 @@ static void half_step(struct det_core *d, uint32_t ch, uint32_t k0, float *sec)
 		}
 	}
 	c->sq1s += sum - head;
+	/*
+	 * Zwei Halbschritte zusammen sind eine Netzperiode. Über 10 ms allein hinge der Wert bei
+	 * unsymmetrischem Strom (Einweggleichrichtung) davon ab, welche Halbwelle gerade drin ist.
+	 */
 	msq = sum / (float)nh;
 	c->rms[h % DET_HIST] = sqrtf(h ? (msq + c->msq_prev) * 0.5f : msq);
 	c->msq_prev = msq;
@@ -842,10 +900,15 @@ void det_core_block(struct det_core *d, const int32_t *x, const uint8_t *bad,
 		d->total += nh;
 		d->n1s += nh;
 		if (to_sec <= nh) {
+			/* n_rms_1s ist nicht immer ein Vielfaches von nh: Rest zur neuen Sekunde */
 			d->n1s = nh - to_sec;
 			d->ops.rms_1s(d->ops.user, time_of(d, k0 + to_sec - 1u), sec);
 		}
 	}
+	/*
+	 * Offset nur in Ruhe nachführen: Beim Einschalten von Trafos und Motoren fließt kurz ein
+	 * abklingender Gleichanteil, der nichts mit dem Offset des ADC zu tun hat.
+	 */
 	for (uint32_t ch = 0; ch < DET_CH; ch++) {
 		struct det_chan *c = &d->ch[ch];
 

@@ -1,4 +1,7 @@
 /*
+ * Buchführung des Zeitabgleichs (tsync): Nummern, t4 im nächsten Paket,
+ * Abweisen fremder und veralteter Antworten.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -9,12 +12,23 @@
 static struct tsync s;
 static uint8_t buf[64];
 
+/**
+ * @brief Vor jedem Test: neuer Start, Einheit 7, boot_id 0xABCD.
+ *
+ * @param[in] f unbenutzt
+ */
 static void before(void *f)
 {
 	ARG_UNUSED(f);
 	tsync_init(&s, 7, 0xABCD);
 }
 
+/**
+ * @brief Anfrage bauen und so lesen, wie der Pi sie sieht.
+ *
+ * @param[in] t1 Sendezeit in us
+ * @return gelesene Anfrage
+ */
 static struct nilm_sync_req request(uint64_t t1)
 {
 	struct nilm_sync_req m;
@@ -24,6 +38,14 @@ static struct nilm_sync_req request(uint64_t t1)
 	return m;
 }
 
+/**
+ * @brief Antwort des Pi nachstellen und an tsync geben.
+ *
+ * @param[in] boot gespiegelte boot_id
+ * @param[in] seq gespiegelte Nummer
+ * @param[in] t4 Empfangszeit in us
+ * @return true, wenn tsync sie annimmt
+ */
 static bool answer(uint32_t boot, uint32_t seq, uint64_t t4)
 {
 	const struct nilm_sync_resp r = { .unit_id = 7, .boot_id = boot, .seq = seq, .t2_utc_ns = 1,

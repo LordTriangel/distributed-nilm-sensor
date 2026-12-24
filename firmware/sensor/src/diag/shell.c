@@ -1,6 +1,7 @@
 /*
  * Labor-Build: Shell-Kommandos für cfg, cal, det, store, net und pwr
- * (Softwareplan 4.6, 4.11).
+ * (Softwareplan 4.6, 4.11). Alles läuft im Shell-Thread; die Module werden
+ * nur über ihre öffentlichen Funktionen benutzt.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -405,7 +406,7 @@ static int cmd_pwr(const struct shell *sh, size_t argc, char **argv)
 }
 
 /**
- * @brief reboot: Quittungsstand sichern und neu starten.
+ * @brief reboot: wartende Messdaten und Quittungsstand sichern, dann neu starten.
  *
  * @param[in] sh Shell für die Ausgabe
  * @param[in] argc Anzahl der Argumente einschließlich Kommandoname
@@ -417,6 +418,7 @@ static int cmd_reboot(const struct shell *sh, size_t argc, char **argv)
 	ARG_UNUSED(sh);
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);
+	(void)rec_sync(K_SECONDS(5)); /* sonst ginge die angefangene RMS-Reihe verloren */
 	store_flush();
 	sys_reboot(SYS_REBOOT_COLD);
 	return 0;

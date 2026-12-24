@@ -192,7 +192,7 @@ int adc_bus_zephyr_init(void)
 	if (!spi_is_ready_dt(&spi_cfg[0]) || !gpio_is_ready_dt(&drdy)) {
 		return -ENODEV;
 	}
-	/* X1 aus bis zur Startsequenz (R13 hält ihn ohne MCU ohnehin aus), SYNC/RESET high */
+	/* X1 aus bis zur Startsequenz (R13 hält ihn ohne MCU an), SYNC/RESET high */
 	err = gpio_pin_configure_dt(&clk_en, GPIO_OUTPUT_INACTIVE);
 	err = err ? err : gpio_pin_configure_dt(&sync, GPIO_OUTPUT_INACTIVE);
 	err = err ? err : gpio_pin_configure_dt(&drdy, GPIO_INPUT);

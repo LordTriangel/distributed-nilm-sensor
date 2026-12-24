@@ -38,7 +38,7 @@ static const struct pwm_dt_spec clkout = PWM_DT_SPEC_GET(USER_NODE);
 #define HAVE_CLKOUT 0
 #endif
 
-static bool active;
+static bool active; /* Ersatztakt läuft */
 
 bool bu_clkout_available(void)
 {
@@ -74,12 +74,25 @@ int bu_clkout_set(bool on)
 #endif
 }
 
+/**
+ * @brief `bu clkout <on|off>`: Ersatztakt an P1.00 schalten und die neue DRDY-Sollperiode zeigen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv argv[1] = "on" oder "off"
+ * @return 0, -EINVAL bei anderer Eingabe, sonst Fehler von bu_clkout_set()
+ */
 static int cmd_clkout(const struct shell *sh, size_t argc, char **argv)
 {
 	bool on = (strcmp(argv[1], "on") == 0);
-	int err = bu_clkout_set(on);
+	int err;
 
 	ARG_UNUSED(argc);
+	if (!on && strcmp(argv[1], "off") != 0) {
+		shell_error(sh, "bu clkout <on|off>");
+		return -EINVAL;
+	}
+	err = bu_clkout_set(on);
 	if (err) {
 		shell_error(sh, "Ersatztakt nicht verfügbar (%d)", err);
 		return err;

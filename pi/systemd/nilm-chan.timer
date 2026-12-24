@@ -1,3 +1,4 @@
+# Kanalmessung 30 min nach dem Einschalten und dann 6 h nach dem Ende der vorigen.
 [Unit]
 Description=NILM: Kanalmessung alle 6 h
 

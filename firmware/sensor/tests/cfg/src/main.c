@@ -1,4 +1,7 @@
 /*
+ * Konfiguration mit echten Settings: Startwerte, Teil-Konfiguration vom Pi,
+ * Neustart (erneutes cfg_init()), Grenzwerte.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -10,6 +13,11 @@
 #include "adc_raster.h"
 #include "cfg.h"
 
+/**
+ * @brief Vor jedem Test: gespeicherte Werte löschen, dann gelten die Startwerte.
+ *
+ * @param[in] f unbenutzt
+ */
 static void before(void *f)
 {
 	static const char *const keys[] = { "unit", "ver", "det", "raw", "op", "ch/0", "ch/3" };
@@ -67,6 +75,7 @@ ZTEST(cfg, test_partial_remote_config_survives_restart)
 	zassert_equal(c.op.sync_interval_s, 600);
 }
 
+/* Jeder Wert für sich ist erlaubt, die Summe W + G nicht: ganz oder gar nicht übernehmen */
 ZTEST(cfg, test_invalid_config_changes_nothing)
 {
 	struct nilm_cfg m = { .cfg_ver = 8, .det = { .present = BIT(0) | BIT(1), .w_half = 6, .gap_half = 6 } };
@@ -80,6 +89,7 @@ ZTEST(cfg, test_invalid_config_changes_nothing)
 	zassert_equal(c.det.w_half, 3);
 }
 
+/* Nach einem Firmware-Wechsel fällt nur die geänderte Gruppe zurück, nicht die Kalibrierung */
 ZTEST(cfg, test_wrong_length_keeps_other_groups)
 {
 	struct cfg c;
@@ -97,6 +107,7 @@ ZTEST(cfg, test_wrong_length_keeps_other_groups)
 	zassert_equal(c.op.bundle_ms, 5000);
 }
 
+/* Je Prüfung ein Wert knapp oder deutlich außerhalb, der Rest bleibt gültig */
 ZTEST(cfg, test_check_ranges)
 {
 	struct cfg good, c;
@@ -115,7 +126,11 @@ ZTEST(cfg, test_check_ranges)
 	BAD(raw.pre_samples, 161);
 	BAD(op.rms_interval_ms, 1500);
 	BAD(op.poll_active_ms, 20000);
-	BAD(op.max_payload, 100);
+	BAD(op.max_payload, 145);
+	BAD(op.max_payload, 513);
+	c = good;
+	c.op.max_payload = 146; /* genau ein Hello */
+	zassert_is_null(cfg_check(&c));
 }
 
 ZTEST_SUITE(cfg, NULL, NULL, before, NULL, NULL);

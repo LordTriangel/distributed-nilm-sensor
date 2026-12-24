@@ -29,17 +29,27 @@ def f32(x: float) -> float:
 
 
 def hdr(typ: int, unit_id: int, boot_id: int, ver: int = 1) -> bytes:
+    """Kopf der Messdaten, 8 Byte (FORMAT.md 1.2).
+
+    Args:
+        typ: Nachrichtentyp 1 bis 4.
+        unit_id: Kennung der Einheit.
+        boot_id: Epoche der Einträge.
+        ver: Protokollversion, abweichend nur für Fehlervektoren.
+    """
     return struct.pack("<BBHI", ver, typ, unit_id, boot_id)
 
 
 # ---------------------------------------------------------------- POST e
 def event_rec(e: dict) -> bytes:
+    """Ein Event-Datensatz, 32 Byte, das reservierte Feld ist 0 (FORMAT.md 3)."""
     return struct.pack(
         "<QHBBBBHHHIII", e["t_start_us"], e["dur_ms"], e["ch"], e["kind"], e["flags"],
         e["det"], e["i_pre_ma"], e["i_post_ma"], e["i_os_ma"], e["i_peak_ma"], e["raw_id"], 0)
 
 
 def events_msg(f: dict, ver: int = 1, rec_size: int = 32) -> bytes:
+    """Events-Paket; ver und rec_size lassen sich für Fehlervektoren verfälschen."""
     body = struct.pack("<IBBH", f["first_seq"], f["count"], rec_size, 0)
     return hdr(1, f["unit_id"], f["boot_id"], ver) + body + b"".join(map(event_rec, f["events"]))
 
@@ -62,17 +72,23 @@ def make_event(i: int) -> dict:
 
 
 def events_fields(n: int, first_seq: int = 101) -> dict:
+    """Felder eines Pakets mit n Events ab Nummer first_seq."""
     return {"unit_id": 1, "boot_id": 0x8E3A51C7, "first_seq": first_seq, "count": n,
             "events": [make_event(i) for i in range(n)]}
 
 
 # ---------------------------------------------------------------- POST r
 def rms_msg(f: dict, typ: int = 2) -> bytes:
+    """RMS-Paket (FORMAT.md 4); typ lässt sich für den Fehlervektor verfälschen."""
     body = struct.pack("<IQHBB", f["seq"], f["t_last_us"], f["interval_ms"], f["n"], f["ch_mask"])
     return hdr(typ, f["unit_id"], f["boot_id"]) + body + struct.pack(f"<{len(f['values'])}H", *f["values"])
 
 
 def rms_fields(n: int, ch_mask: int, seq: int = 42) -> dict:
+    """Felder einer RMS-Reihe mit n Zeitpunkten je gesetztem Bit in ch_mask.
+
+    Die Werte (mA) hängen von Zeitpunkt und Kanal ab, damit eine vertauschte Reihenfolge auffällt.
+    """
     k = bin(ch_mask).count("1")
     values = [(97 * i + 13 * j) % 60_000 for i in range(n) for j in range(k)]
     if values:
@@ -83,6 +99,7 @@ def rms_fields(n: int, ch_mask: int, seq: int = 42) -> dict:
 
 # ---------------------------------------------------------------- POST w
 def raw_msg(f: dict, fmt: int | None = None) -> bytes:
+    """Rohdatenstück (FORMAT.md 5); fmt überschreibt das Feld für den Fehlervektor."""
     body = struct.pack("<IBBHQfHH", f["raw_id"], f["ch"], f["fmt"] if fmt is None else fmt,
                        f["n_samples"], f["t_first_us"], f["lsb_na"], f["offset"], f["count"])
     data = b"".join(s.to_bytes(3, "little", signed=True) for s in f["samples"])
@@ -90,6 +107,10 @@ def raw_msg(f: dict, fmt: int | None = None) -> bytes:
 
 
 def raw_fields(n_samples: int, offset: int, count: int) -> dict:
+    """Felder eines Stücks: count Werte ab Index offset aus einem Fenster mit n_samples Werten.
+
+    Unzulässige Kombinationen sind erlaubt, daraus entstehen Fehlervektoren.
+    """
     # Grenzen des int24-Bereichs am Anfang des Stücks, danach ein Sägezahn mit Vorzeichenwechseln
     samples = [-(1 << 23), (1 << 23) - 1, -1, 0][:count]
     samples += [((offset + i) * 70_001) % 200_000 - 100_000 for i in range(len(samples), count)]
@@ -99,6 +120,7 @@ def raw_fields(n_samples: int, offset: int, count: int) -> dict:
 
 
 # ---------------------------------------------------------------- POST s
+# Fester Teil ohne Kopf; drei Gruppen: bis parent_rloc16, die sieben Zähler, ab fill_ev_pct
 STATUS_FIXED = ("<IBBBBIQHHIBbH" "HHHHHHH" "BBBbHBBI")
 STATUS_KEYS = ("seq", "kind", "state", "reset_reason", "soc_pct", "uptime_s", "t_now_us",
                "vbat_mv", "cfg_ver", "fw_ver", "eh_on_pct", "rssi_dbm", "parent_rloc16",
@@ -109,6 +131,7 @@ STATUS_KEYS = ("seq", "kind", "state", "reset_reason", "soc_pct", "uptime_s", "t
 
 
 def status_msg(f: dict) -> bytes:
+    """Statusmeldung (FORMAT.md 6): fester Teil 66 Byte, dann 10 Byte je Eintrag in ``channels``."""
     out = hdr(4, f["unit_id"], f["boot_id"]) + struct.pack(STATUS_FIXED, *(f[k] for k in STATUS_KEYS))
     for c in f["channels"]:
         out += struct.pack("<BfBi", c["pga"], c["cal_gain"], c["enabled"], c["cal_offset"])
@@ -116,6 +139,7 @@ def status_msg(f: dict) -> bytes:
 
 
 def status_fields(kind: int) -> dict:
+    """Felder einer üblichen Statusmeldung; bei kind = 1 (Hello) mit 8 Kanalblöcken."""
     f = {"unit_id": 1, "boot_id": 0x8E3A51C7, "seq": 17, "kind": kind, "state": 2,
          "reset_reason": 1, "soc_pct": 87, "uptime_s": 3_600, "t_now_us": 3_600_123_456,
          "vbat_mv": 3_912, "cfg_ver": 3, "fw_ver": 0x00010200, "eh_on_pct": 12,
@@ -132,6 +156,7 @@ def status_fields(kind: int) -> dict:
 
 
 def status_extreme() -> dict:
+    """Status mit Grenzwerten der Felder und ohne Kanalblöcke (kind = 2)."""
     f = status_fields(2)
     f.update({"seq": U32_MAX, "state": 255, "reset_reason": 255, "soc_pct": 255,
               "uptime_s": U32_MAX, "t_now_us": U64_MAX, "vbat_mv": 65_535, "cfg_ver": 65_535,
@@ -143,6 +168,7 @@ def status_extreme() -> dict:
 
 # ---------------------------------------------------------------- Antwort
 def ack_msg(f: dict) -> bytes:
+    """Antwort auf POST (FORMAT.md 2): 8 Byte, mit ``next_offset`` 10 Byte."""
     out = struct.pack("<IHH", f["ack_seq"], f["cfg_ver"], f["flags"])
     if f["next_offset"] is not None:
         out += struct.pack("<H", f["next_offset"])
@@ -151,15 +177,18 @@ def ack_msg(f: dict) -> bytes:
 
 # ---------------------------------------------------------------- Zeitabgleich v2
 def sync_req_msg(f: dict, ver: int = 2) -> bytes:
+    """Anfrage oder Nachtrag des Zeitabgleichs, 32 Byte (FORMAT.md 8)."""
     return struct.pack("<BBHIIIQQ", ver, f["type"], f["unit_id"], f["boot_id"], f["seq"],
                        f["prev_seq"], f["t1_us"], f["prev_t4_us"])
 
 
 def sync_resp_msg(f: dict, typ: int = 2) -> bytes:
+    """Antwort des Zeitabgleichs, 36 Byte (FORMAT.md 8)."""
     return struct.pack("<BBHIIQQQ", 2, typ, f["unit_id"], f["boot_id"], f["seq"],
                        f["t1_us"], f["t2_utc_ns"], f["t3_utc_ns"])
 
 
+# Eine Serie im Ablauf: erste Anfrage, zweite mit dem t4 der ersten, Nachtrag, Antwort des Pi.
 SYNC_REQ_FIRST = {"type": 1, "unit_id": 1, "boot_id": 0x8E3A51C7, "seq": 0, "prev_seq": U32_MAX,
                   "t1_us": 61_000_123, "prev_t4_us": 0}
 SYNC_REQ_NEXT = {"type": 1, "unit_id": 1, "boot_id": 0x8E3A51C7, "seq": 1, "prev_seq": 0,
@@ -172,8 +201,18 @@ SYNC_RESP = {"unit_id": 1, "boot_id": 0x8E3A51C7, "seq": 1, "t1_us": 61_150_456,
 
 # ---------------------------------------------------------------- Konfiguration (CBOR-Teilmenge)
 def cbor_head(major: int, val: int) -> bytes:
+    """CBOR-Kopf in der kürzesten Darstellung, Big-Endian wie in CBOR vorgeschrieben.
+
+    Args:
+        major: Haupttyp 0 bis 7.
+        val: Zahl, Länge oder Anzahl.
+
+    Raises:
+        ValueError: val passt nicht in 64 bit.
+    """
     if val < 24:
         return bytes([major << 5 | val])
+    # 24 bis 27: der Wert folgt in 1, 2, 4 oder 8 Byte
     for add, fmt in ((24, ">B"), (25, ">H"), (26, ">I"), (27, ">Q")):
         if val < 1 << (8 * struct.calcsize(fmt)):
             return bytes([major << 5 | add]) + struct.pack(fmt, val)
@@ -181,7 +220,13 @@ def cbor_head(major: int, val: int) -> bytes:
 
 
 def cbor(obj) -> bytes:
-    """Kodiert nach den Regeln in FORMAT.md 7: kürzeste Ganzzahl, Gleitkomma immer float32."""
+    """Kodiert nach den Regeln in FORMAT.md 7: kürzeste Ganzzahl, Gleitkomma immer float32.
+
+    Abbildungen behalten die Reihenfolge des dict; der Aufrufer sorgt für aufsteigende Schlüssel.
+
+    Raises:
+        TypeError: Typ kommt in der Teilmenge nicht vor.
+    """
     if isinstance(obj, bool):
         raise TypeError("bool nicht vorgesehen")
     if isinstance(obj, int):
@@ -207,6 +252,7 @@ CFG_GROUPS = {"det": CFG_DET_KEYS, "raw": CFG_RAW_KEYS, "op": CFG_OP_KEYS}
 
 
 def cfg_to_cbor_obj(f: dict) -> dict:
+    """Feldnamen durch Schlüsselnummern ersetzen; None und leere Gruppen entfallen."""
     out: dict = {CFG_KEYS["cfg_ver"]: f["cfg_ver"]}
     if f["channels"]:
         out[CFG_KEYS["channels"]] = [{CFG_CH_KEYS[k]: v for k, v in c.items() if v is not None}
@@ -219,6 +265,11 @@ def cfg_to_cbor_obj(f: dict) -> dict:
 
 
 def cfg_fields(full: bool) -> dict:
+    """Felder einer Konfiguration; None heißt nicht übertragen.
+
+    Args:
+        full: True = alle Werte gesetzt, False = nur einzelne (Teil-Konfiguration).
+    """
     none_group = {g: dict.fromkeys(keys) for g, keys in CFG_GROUPS.items()}
     if not full:
         f = {"cfg_ver": 4, "channels": [
@@ -244,13 +295,16 @@ def vectors() -> list[tuple[str, str, str, bytes, dict | None, str | None, bool]
     """(Name, Nachricht, Beschreibung, Bytes, Felder oder None, Fehler oder None, Rückweg).
 
     Rückweg = False: nur Dekodieren prüfen, weil der Kodierer die Bytes nicht
-    erzeugt (übersprungene unbekannte Schlüssel)."""
+    erzeugt (übersprungene unbekannte Schlüssel).
+    """
     v = []
 
     def ok(name, msg, desc, data, fields, roundtrip=True):
+        """Gültigen Vektor anhängen."""
         v.append((name, msg, desc, data, fields, None, roundtrip))
 
     def err(name, msg, desc, data, code):
+        """Fehlervektor anhängen; code ist der erwartete Fehlercode (FORMAT.md 1.3)."""
         v.append((name, msg, desc, data, None, code, False))
 
     # e
@@ -362,11 +416,17 @@ def vectors() -> list[tuple[str, str, str, bytes, dict | None, str | None, bool]
 
 
 def hex_lines(data: bytes) -> str:
+    """Bytes als Hex-Text, 32 Byte je Zeile."""
     h = data.hex()
     return "\n".join(h[i:i + 64] for i in range(0, len(h), 64)) + "\n"
 
 
 def render() -> dict[str, str]:
+    """Alle Dateien im Speicher erzeugen.
+
+    Returns:
+        {Dateiname: Inhalt}, je Vektor eine .hex- und eine .json-Datei.
+    """
     files: dict[str, str] = {}
     names = set()
     for name, msg, desc, data, fields, code, roundtrip in vectors():
@@ -384,6 +444,11 @@ def render() -> dict[str, str]:
 
 
 def main() -> int:
+    """Dateien schreiben oder mit ``--check`` vergleichen; überzählige Vektoren zählen als Abweichung.
+
+    Returns:
+        0, mit ``--check`` bei Abweichung 1.
+    """
     files = render()
     check = "--check" in sys.argv[1:]
     existing = {p.name for p in OUT.glob("*.hex")} | {p.name for p in OUT.glob("*.json")}

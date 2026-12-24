@@ -4,6 +4,6 @@ common:
     - native_sim/native/64
   integration_platforms:
     - native_sim
-  tags: sensor net tsync pwr ui
+  tags: sensor net tsync diag pwr ui
 tests:
   sensor.logic: {}

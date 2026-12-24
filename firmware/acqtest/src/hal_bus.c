@@ -1,4 +1,6 @@
 /*
+ * Busschicht über die nrfx-HAL, Beschreibung in hal_bus.h.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -7,6 +9,7 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/util.h>
 
 #include <gpiote_nrfx.h>
 #include <hal/nrf_gpio.h>
@@ -39,8 +42,8 @@ static struct hal_pins pins = {
 	.gpiote = &GPIOTE_NRFX_INST_BY_NODE(DT_PHANDLE(GPIO3_NODE, gpiote_instance)),
 };
 
-static bool errata;
-static uint32_t timeouts;
+static bool errata; /* Umgehung 55/69 im gepollten Transfer, siehe errata_reg() */
+static uint32_t timeouts; /* gepollte Transfers ohne END seit dem Start */
 
 uint32_t hal_bus_prescaler(uint32_t sclk_hz)
 {
@@ -57,9 +60,15 @@ uint32_t hal_bus_prescaler(uint32_t sclk_hz)
 	return p;
 }
 
+/**
+ * @brief Adresse des Registers der Errata-Umgehung (SPIM23 + 0xC80) bilden.
+ *
+ * nrf54L Errata 55/69, Umgehung wie nrfx_spim.c (NCS v3.4.2) [belegt].
+ *
+ * @return Registeradresse
+ */
 static inline volatile uint32_t *errata_reg(void)
 {
-	/* nrf54L Errata 55/69, Umgehung wie nrfx_spim.c (NCS v3.4.2) [belegt] */
 	return (volatile uint32_t *)((uint8_t *)ACQ_SPIM + 0xC80);
 }
 
@@ -73,11 +82,40 @@ uint32_t hal_bus_timeouts(void)
 	return timeouts;
 }
 
+/**
+ * @brief Hängenden Transfer abbrechen und auf das Ende der DMA warten.
+ *
+ * Der Empfangspuffer liegt oft auf dem Stack des Aufrufers: schriebe die DMA nach der Rückkehr
+ * weiter, träfe sie fremde Daten. Wartezeit wie spim_abort() in nrfx_spim.c (100 x 1 us)
+ * [belegt, NCS v3.4.2]. Bleibt STOPPED aus, wird SPIM23 kurz abgeschaltet.
+ */
+static void spim_stop_wait(void)
+{
+	nrf_spim_event_clear(ACQ_SPIM, NRF_SPIM_EVENT_STOPPED);
+	nrf_spim_task_trigger(ACQ_SPIM, NRF_SPIM_TASK_STOP);
+	if (!WAIT_FOR(nrf_spim_event_check(ACQ_SPIM, NRF_SPIM_EVENT_STOPPED), 100, k_busy_wait(1))) {
+		nrf_spim_disable(ACQ_SPIM);
+		nrf_spim_enable(ACQ_SPIM);
+	}
+	nrf_spim_event_clear(ACQ_SPIM, NRF_SPIM_EVENT_STOPPED);
+}
+
+/**
+ * @brief adc_bus.xfer: einen Rahmen gepollt übertragen, CS als GPIO.
+ *
+ * Wartet aktiv auf END. Nur im gepollten Betrieb zulässig, die Kette benutzt dieselben Register.
+ *
+ * @param[in] bus unbenutzt
+ * @param[in] tx zu sendende Bytes, im RAM (EasyDMA)
+ * @param[out] rx empfangene Bytes, im RAM
+ * @param[in] len Länge in Byte
+ * @return 0 oder -ETIMEDOUT, wenn END nach 2 ms fehlt
+ */
 static int bus_xfer(const struct adc_bus *bus, const uint8_t *tx, uint8_t *rx, size_t len)
 {
 	ARG_UNUSED(bus);
 
-	/* 30 Byte bei 2 MHz = 120 us; 2 ms Grenze reicht auch für 125 kHz nicht, ist aber nur Notbremse */
+	/* Notbremse: 30 Byte brauchen bei 2 MHz 120 us, bei 125 kHz 1,92 ms [Rechnung] */
 	const uint32_t limit_us = 2000u;
 	int rc = 0;
 
@@ -94,7 +132,7 @@ static int bus_xfer(const struct adc_bus *bus, const uint8_t *tx, uint8_t *rx, s
 
 	while (!nrf_spim_event_check(ACQ_SPIM, NRF_SPIM_EVENT_END)) {
 		if (k_cyc_to_us_floor32(k_cycle_get_32() - t0) > limit_us) {
-			nrf_spim_task_trigger(ACQ_SPIM, NRF_SPIM_TASK_STOP);
+			spim_stop_wait();
 			timeouts++;
 			rc = -ETIMEDOUT;
 			break;
@@ -108,11 +146,25 @@ static int bus_xfer(const struct adc_bus *bus, const uint8_t *tx, uint8_t *rx, s
 	return rc;
 }
 
+/**
+ * @brief Ereignisregister EVENTS_IN des DRDY-Kanals: 1 = fallende Flanke seit dem Löschen.
+ *
+ * @return Registeradresse, gültig nach hal_bus_init()
+ */
 static inline volatile uint32_t *drdy_evt(void)
 {
 	return (volatile uint32_t *)pins.drdy_evt_addr;
 }
 
+/**
+ * @brief adc_bus.drdy_wait: aktiv auf das GPIOTE-Ereignis von DRDY warten und es löschen.
+ *
+ * Eine Flanke vor dem Aufruf zählt mit, solange sie nicht gelöscht wurde.
+ *
+ * @param[in] bus unbenutzt
+ * @param[in] timeout_us höchste Wartezeit in us
+ * @return 0 oder -EAGAIN nach Ablauf der Zeit
+ */
 static int bus_drdy_wait(const struct adc_bus *bus, uint32_t timeout_us)
 {
 	ARG_UNUSED(bus);
@@ -127,24 +179,47 @@ static int bus_drdy_wait(const struct adc_bus *bus, uint32_t timeout_us)
 	return 0;
 }
 
+/**
+ * @brief adc_bus.drdy_clear: gemerkte DRDY-Flanke verwerfen.
+ *
+ * @param[in] bus unbenutzt
+ */
 static void bus_drdy_clear(const struct adc_bus *bus)
 {
 	ARG_UNUSED(bus);
 	*drdy_evt() = 0u;
 }
 
+/**
+ * @brief adc_bus.sync_set: Pin SYNC/RESET schalten, physikalischer Pegel.
+ *
+ * @param[in] bus unbenutzt
+ * @param[in] low true = low (aktiv), false = high
+ */
 static void bus_sync_set(const struct adc_bus *bus, bool low)
 {
 	ARG_UNUSED(bus);
 	(void)gpio_pin_set_raw(sync.port, sync.pin, low ? 0 : 1);
 }
 
+/**
+ * @brief adc_bus.clk_en_set: Taktgeber X1 schalten.
+ *
+ * @param[in] bus unbenutzt
+ * @param[in] on true = X1 an
+ */
 static void bus_clk_en_set(const struct adc_bus *bus, bool on)
 {
 	ARG_UNUSED(bus);
 	(void)gpio_pin_set_raw(clk_en.port, clk_en.pin, on ? 1 : 0);
 }
 
+/**
+ * @brief adc_bus.delay_us: warten, ab 1 ms schlafend, darunter aktiv.
+ *
+ * @param[in] bus unbenutzt
+ * @param[in] us Wartezeit in us
+ */
 static void bus_delay_us(const struct adc_bus *bus, uint32_t us)
 {
 	ARG_UNUSED(bus);
@@ -155,6 +230,12 @@ static void bus_delay_us(const struct adc_bus *bus, uint32_t us)
 	}
 }
 
+/**
+ * @brief adc_bus.now_us: Systemzeit (GRTC) lesen.
+ *
+ * @param[in] bus unbenutzt
+ * @return Zeit in us
+ */
 static uint64_t bus_now_us(const struct adc_bus *bus)
 {
 	ARG_UNUSED(bus);
@@ -194,6 +275,7 @@ void hal_bus_polled_mode(void)
 	nrf_spim_tx_list_disable(ACQ_SPIM);
 	nrf_spim_configure(ACQ_SPIM, NRF_SPIM_MODE_1, NRF_SPIM_BIT_ORDER_MSB_FIRST);
 	nrf_spim_prescaler_set(ACQ_SPIM, presc);
+	/* Füllbyte 0: ohne TX-Puffer (Kette, B-CS1) sendet SPIM23 damit den Befehl NULL */
 	nrf_spim_orc_set(ACQ_SPIM, 0x00u);
 	/* Instanzwert, nicht NRF_SPIM_RXDELAY_DEFAULT (allgemeiner Typwert 2) */
 	nrf_spim_iftiming_set(ACQ_SPIM, CHAIN_RXDELAY_RESET);
@@ -202,7 +284,7 @@ void hal_bus_polled_mode(void)
 	nrf_spim_event_clear(ACQ_SPIM, NRF_SPIM_EVENT_STARTED);
 	nrf_spim_enable(ACQ_SPIM);
 
-	/* CS zurück an den GPIO, inaktiv high */
+	/* CS zurück an den GPIO, inaktiv high; erst der Pegel, dann die Richtung: kein Puls */
 	nrf_gpio_pin_set(pins.cs);
 	nrf_gpio_cfg_output(pins.cs);
 }

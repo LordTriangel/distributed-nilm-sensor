@@ -34,11 +34,18 @@ from pathlib import Path
 import numpy as np
 
 MAINS_HZ = 50.0
-N_HARM = 20
+N_HARM = 20  # höchste Ordnung für Harmonische und THD
 
 
 def load_csv(path: Path) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-    """CSV aus capture.py lesen. Gibt Zeitachse und Ströme je Kanalname zurück."""
+    """CSV aus capture.py lesen. Gibt Zeitachse und Ströme je Kanalname zurück.
+
+    Args:
+        path: Datei mit Kopf ``t_s;CH0_A;…``.
+
+    Returns:
+        (Zeit in s, {Kanalname ohne ``_A``: Strom in A}).
+    """
     with path.open(newline="") as fh:
         rows = list(csv.reader(fh, delimiter=";"))
     head, data = rows[0], np.array(rows[1:], dtype=float)
@@ -48,11 +55,21 @@ def load_csv(path: Path) -> tuple[np.ndarray, dict[str, np.ndarray]]:
 
 
 def _rms(x: np.ndarray) -> float:
+    """Effektivwert ohne Gleichanteil, in der Einheit von x; 0 bei leerem Feld."""
     return float(np.sqrt(np.mean((x - x.mean()) ** 2))) if len(x) else 0.0
 
 
 def _full_periods(x: np.ndarray, fs: float, f0: float) -> np.ndarray:
-    """Auf eine ganze Zahl Netzperioden kürzen (weniger Leckeffekt)."""
+    """Auf eine ganze Zahl Netzperioden kürzen (weniger Leckeffekt).
+
+    Args:
+        x: Abtastwerte.
+        fs: Abtastrate in Hz.
+        f0: Netzfrequenz in Hz.
+
+    Returns:
+        Anfang von x; mindestens ein Wert.
+    """
     n = int(math.floor(len(x) * f0 / fs) * fs / f0)
     return x[:max(n, 1)]
 
@@ -60,9 +77,17 @@ def _full_periods(x: np.ndarray, fs: float, f0: float) -> np.ndarray:
 def fundamental(x: np.ndarray, fs: float) -> tuple[float, float, float]:
     """Grundfrequenz [Hz], Effektivwert [A] und Phase [rad] der Grundschwingung.
 
-    Frequenz aus dem größten FFT-Bin um 50 Hz, verfeinert per Parabel durch
-    den Betrag; Amplitude und Phase dann per Projektion auf genau diese
-    Frequenz (über ganze Perioden)."""
+    Frequenz aus dem größten FFT-Bin um 50 Hz (40 bis 70 Hz), verfeinert per Parabel durch
+    den Logarithmus des Betrags; Amplitude und Phase dann per Projektion auf genau diese
+    Frequenz (über ganze Perioden).
+
+    Args:
+        x: Strom in A.
+        fs: Abtastrate in Hz.
+
+    Returns:
+        (Frequenz, Effektivwert, Phase); die Phase zählt ab dem ersten Wert von x.
+    """
     x = x - x.mean()
     win = np.hanning(len(x))
     spec = np.abs(np.fft.rfft(x * win))
@@ -71,6 +96,7 @@ def fundamental(x: np.ndarray, fs: float) -> tuple[float, float, float]:
     k = int(np.argmax(np.where(band, spec, 0)))
     if 0 < k < len(spec) - 1:
         a, b, c = np.log(spec[k - 1: k + 2] + 1e-30)
+        # Scheitel der Parabel durch drei Punkte, Bruchteil eines Bins
         k = k + 0.5 * (a - c) / (a - 2 * b + c)
     f0 = float(k * fs / len(x))
     xs = _full_periods(x, fs, f0)
@@ -80,7 +106,16 @@ def fundamental(x: np.ndarray, fs: float) -> tuple[float, float, float]:
 
 
 def harmonics(x: np.ndarray, fs: float, f0: float) -> list[float]:
-    """Effektivwerte der Harmonischen 1..N_HARM (unter Nyquist) per Projektion."""
+    """Effektivwerte der Harmonischen 1..N_HARM (unter Nyquist) per Projektion.
+
+    Args:
+        x: Strom in A.
+        fs: Abtastrate in Hz.
+        f0: Grundfrequenz in Hz.
+
+    Returns:
+        Effektivwerte in A, Index 0 = Grundschwingung.
+    """
     xs = _full_periods(x - x.mean(), fs, f0)
     n = np.arange(len(xs))
     out = []
@@ -93,9 +128,19 @@ def harmonics(x: np.ndarray, fs: float, f0: float) -> list[float]:
 
 
 def channel_stats(x: np.ndarray, fs: float) -> dict:
+    """Kennwerte eines Kanals im eingeschwungenen Zustand.
+
+    Args:
+        x: Strom in A.
+        fs: Abtastrate in Hz.
+
+    Returns:
+        dict; ``*_a`` in A, ``thd`` und ``h_rel`` als Anteil der Grundschwingung (``h_rel[0]`` = 1),
+        ``rms20_*`` aus aufeinanderfolgenden 20-ms-Fenstern.
+    """
     f0, i1, ph = fundamental(x, fs)
     h = harmonics(x, fs, f0)
-    per = max(1, round(fs / MAINS_HZ))
+    per = max(1, round(fs / MAINS_HZ))  # Werte je Netzperiode (20 ms)
     win = [_rms(x[i:i + per]) for i in range(0, len(x) - per + 1, per)]
     rms = _rms(x)
     peak = float(np.max(np.abs(x - x.mean())))
@@ -110,7 +155,18 @@ def channel_stats(x: np.ndarray, fs: float) -> dict:
 
 
 def compare(x: np.ndarray, y: np.ndarray, fs: float, f0: float) -> dict:
-    """y gegen x: Verhältnis der Grundschwingungen, Phase y−x, Differenz."""
+    """y gegen x: Verhältnis der Grundschwingungen, Phase y−x, Differenz.
+
+    Args:
+        x: Bezugskanal, Strom in A.
+        y: verglichener Kanal, Strom in A.
+        fs: Abtastrate in Hz.
+        f0: Grundfrequenz in Hz, für beide Kanäle dieselbe.
+
+    Returns:
+        dict; ``diff_rms_a`` ist der kleinere Wert aus Differenz und Summe, damit ein umgekehrt
+        aufgesteckter Wandler nicht als Abweichung zählt; ``same_sign`` sagt, welcher es war.
+    """
     xs, ys = _full_periods(x - x.mean(), fs, f0), _full_periods(y - y.mean(), fs, f0)
     n = np.arange(len(xs))
     e = np.exp(-2j * np.pi * f0 * n / fs)
@@ -126,11 +182,22 @@ def compare(x: np.ndarray, y: np.ndarray, fs: float, f0: float) -> dict:
 
 
 def onset(t: np.ndarray, x: np.ndarray, fs: float) -> dict | None:
-    """Einschaltverhalten bei ausgelösten Mitschnitten (t < 0 = Vorlauf)."""
+    """Einschaltverhalten bei ausgelösten Mitschnitten (t < 0 = Vorlauf).
+
+    Args:
+        t: Zeit in s, 0 = Auslösung.
+        x: Strom in A.
+        fs: Abtastrate in Hz.
+
+    Returns:
+        dict mit Spitze der ersten 100 ms, Endwert (Median des letzten Fünftels der 20-ms-Werte) und
+        der Zeit, ab der alle weiteren Werte innerhalb 1 % davon bleiben (None = nie); insgesamt
+        None, wenn vor oder nach der Auslösung weniger als 10 Werte liegen.
+    """
     pre = t < 0
     if pre.sum() < 10 or (~pre).sum() < 10:
         return None
-    base = x[pre].mean()
+    base = x[pre].mean()  # Offset aus dem Vorlauf: danach verfälscht ihn ein einseitiger Einschaltstrom
     post = x[~pre] - base
     per = max(1, round(fs / MAINS_HZ))
     win = np.array([_rms(post[i:i + per]) for i in range(0, len(post) - per + 1, per)])
@@ -150,10 +217,18 @@ class Out:
     """Ausgabe auf Konsole und optional als Markdown."""
 
     def __init__(self, md: Path | None):
+        """Leere Ausgabe anlegen; md ist die Markdown-Datei oder None."""
         self.md = md
         self.lines: list[str] = []
 
     def table(self, title: str, head: list[str], rows: list[list[str]]) -> None:
+        """Tabelle ausgeben (Spalten auf gleiche Breite) und für Markdown vormerken.
+
+        Args:
+            title: Überschrift.
+            head: Spaltenköpfe.
+            rows: Zeilen aus fertig formatierten Texten.
+        """
         print(f"\n{title}")
         w = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(head)]
         print("  ".join(h.ljust(w[i]) for i, h in enumerate(head)))
@@ -163,16 +238,19 @@ class Out:
                        "|" + "---|" * len(head)] + ["| " + " | ".join(r) + " |" for r in rows] + [""]
 
     def close(self) -> None:
+        """Vorgemerkte Tabellen in die Markdown-Datei schreiben, falls eine verlangt ist."""
         if self.md:
             self.md.write_text("\n".join(self.lines), encoding="utf-8")
             print(f"\nMarkdown: {self.md}")
 
 
 def _fs(t: np.ndarray) -> float:
+    """Abtastrate in Hz aus der Zeitachse in s; der Median ist gegen gerundete Zeiten unempfindlich."""
     return 1.0 / float(np.median(np.diff(t)))
 
 
 def cmd_datei(args) -> None:
+    """Unterbefehl ``datei``: je Datei Kennwerte, Kanalvergleich und Einschaltverhalten ausgeben."""
     out = Out(args.md)
     for path in args.csv:
         t, chans = load_csv(path)
@@ -219,10 +297,11 @@ def cmd_datei(args) -> None:
 
 
 def cmd_lin(args) -> None:
+    """Unterbefehl ``lin``: Verhältnis je Windungszahl und Abweichung vom Mittel ausgeben."""
     out = Out(args.md)
-    pts = []
+    pts = []  # (Datei, N, I1 Kanal, I1 Bezug, Verhältnis)
     for item in args.punkte:
-        name, _, n = item.rpartition(":")
+        name, _, n = item.rpartition(":")  # von rechts: Windows-Pfade enthalten selbst einen Doppelpunkt
         path, n = Path(name), float(n)
         t, chans = load_csv(path)
         fs = _fs(t)
@@ -246,6 +325,14 @@ def cmd_lin(args) -> None:
 
 
 def main(argv=None) -> int:
+    """Kommandozeile auswerten und den Unterbefehl ausführen.
+
+    Args:
+        argv: Argumente ohne Programmname, None = sys.argv.
+
+    Returns:
+        0; Lesefehler brechen mit einer Ausnahme ab.
+    """
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--md", type=Path, help="Tabellen zusätzlich als Markdown schreiben")
     p.add_argument("--skip", type=float, default=0.5,

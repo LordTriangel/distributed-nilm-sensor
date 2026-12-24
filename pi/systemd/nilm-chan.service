@@ -1,3 +1,5 @@
+# Eine Messung der Funkkanäle an Zentrale und Routern (chan.py), gestartet von nilm-chan.timer.
+# Requisite: läuft otbr-agent nicht, schlägt der Start fehl, statt ihn mitzustarten.
 [Unit]
 Description=NILM: Funkkanäle messen (nur messend, kein Kanalwechsel)
 After=otbr-agent.service

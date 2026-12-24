@@ -22,7 +22,7 @@ LOG_MODULE_REGISTER(det, LOG_LEVEL_INF);
 
 #define DET_STACK    4096
 #define DET_PRIORITY K_PRIO_PREEMPT(1) /* unter acq (kooperativ), über store und net */
-#define WAIT_MS      1000
+#define WAIT_MS      1000 /* so lange ohne Block, dann gilt die Messung als angehalten */
 
 BUILD_ASSERT(ADC_N_HALF <= DET_N_HALF_MAX, "Datenrate über 4 kSPS: DET_N_HALF_MAX erhöhen");
 BUILD_ASSERT(ADC_N_BLOCK == 2u * ADC_N_HALF, "Blocklänge muss gerade sein");
@@ -33,8 +33,15 @@ static int32_t samples[ADC_N_BLOCK * DET_CH];
 static uint8_t bad[ADC_N_BLOCK];
 static struct cfg cfg;
 static uint32_t cfg_seen;
+static uint32_t ofs_seen; /* acq_start_count(), dessen Offset-Messung schon übernommen ist */
 static uint32_t lost_blocks, max_us;
+/*
+ * Der Anker des Blocks unmittelbar davor ist bekannt: Die Erkennung läuft. volatile, weil
+ * det_idle_wait() aus einem anderen Thread darauf wartet.
+ */
+static volatile bool in_step;
 
+/* Kopien für Leser in anderen Threads; core selbst fasst nur der det-Thread an */
 static K_MUTEX_DEFINE(out_lock);
 static K_CONDVAR_DEFINE(sec_cond);
 static float rms_now[DET_CH], rms_sec[DET_CH];
@@ -109,16 +116,14 @@ static void on_rms_1s(void *user, uint64_t t_us, const float ma[DET_CH])
 }
 
 /**
- * @brief Aktuelle Konfiguration holen, umrechnen und die PGA-Werte an acq geben.
+ * @brief Gültige Konfiguration umrechnen und die PGA-Werte an acq geben.
  *
  * @param[out] p Parameter für den Rechenkern
  */
-static void cfg_fetch(struct det_params *p)
+static void cfg_apply(struct det_params *p)
 {
 	uint8_t gain[ADS_CHANNELS];
 
-	cfg_seen = cfg_gen();
-	cfg_get(&cfg);
 	det_params_default(p, 0.0f);
 	p->w = cfg.det.w_half;
 	p->g = cfg.det.gap_half;
@@ -142,43 +147,66 @@ static void cfg_fetch(struct det_params *p)
 /**
  * @brief Geänderte Konfiguration im laufenden Betrieb übernehmen.
  *
- * Eine andere PGA-Verstärkung startet den ADC neu.
+ * Betrifft die Änderung die Erkennung, endet ein offener Übergang vorher mit den alten Werten: Sein
+ * Event trägt die Nummer der Konfiguration, mit der es entstand. Eine andere PGA-Verstärkung
+ * startet den ADC neu, wenn die Erfassung läuft.
  *
- * @return true, wenn sich Kanalwerte geändert haben und die Erkennung deshalb neu aufsetzt
+ * @return true, wenn die Erkennung deshalb neu aufsetzt
  */
 static bool cfg_reload(void)
 {
-	struct cfg old = cfg;
+	static struct cfg next; /* static: der Stack ist klein */
+	bool ch_changed, changed, pga_changed = false;
 	struct det_params p;
-	bool ch_changed, pga_changed = false;
 
-	cfg_fetch(&p);
-	ch_changed = memcmp(old.ch, cfg.ch, sizeof(cfg.ch)) != 0;
-	if (ch_changed) {
-		/* Kalibrierung oder Freigabe geändert: der Pegelsprung ist kein Schaltereignis */
-		det_core_gap(&core);
-		for (uint32_t i = 0; i < DET_CH; i++) {
-			core.ch[i].has_gap_level = false;
-			pga_changed |= old.ch[i].pga != cfg.ch[i].pga;
+	cfg_seen = cfg_gen();
+	cfg_get(&next);
+	ch_changed = memcmp(next.ch, cfg.ch, sizeof(cfg.ch)) != 0;
+	changed = ch_changed || memcmp(&next.det, &cfg.det, sizeof(cfg.det)) != 0 ||
+		  memcmp(&next.raw, &cfg.raw, sizeof(cfg.raw)) != 0;
+	if (changed) {
+		det_core_gap(&core); /* on_event() liest dabei noch die alte cfg */
+	}
+	for (uint32_t i = 0; ch_changed && i < DET_CH; i++) {
+		/*
+		 * Kalibrierung oder Freigabe geändert: der Pegelsprung ist kein Schaltereignis.
+		 * Ohne gemerkten Pegel vergleicht der Kern nicht über die Umstellung hinweg.
+		 */
+		core.ch[i].has_gap_level = false;
+		pga_changed |= next.ch[i].pga != cfg.ch[i].pga;
+		/* cal_offset zählt nur, wenn die Messung beim ADC-Start fehlt (offsets_init()) */
+		if (next.ch[i].cal_offset != cfg.ch[i].cal_offset && next.ch[i].cal_offset != 0 &&
+		    acq_start_offset()->frames == 0u) {
+			det_core_offset_set(&core, i, (float)next.ch[i].cal_offset);
 		}
 	}
+	cfg = next;
+	cfg_apply(&p);
 	if (!det_core_params_set(&core, &p)) {
 		LOG_ERR("Parameter der Erkennung ungültig, alte bleiben");
 	}
 	if (pga_changed) {
-		(void)acq_start();
+		(void)acq_restart();
 	}
-	return ch_changed;
+	return changed;
 }
 
 /**
  * @brief Startwert des Offsets setzen: Kurzmessung beim ADC-Start, sonst der Wert aus cfg (Plan
  *     4.3).
+ *
+ * Tut nur nach einem neuen acq_start() etwas. Nach einem Resync ist der laufend nachgeführte Offset
+ * besser als die alte Messung vom Start.
  */
 static void offsets_init(void)
 {
 	const struct adc_offset *ofs = acq_start_offset();
+	uint32_t n = acq_start_count();
 
+	if (n == ofs_seen) {
+		return;
+	}
+	ofs_seen = n;
 	for (uint32_t i = 0; i < DET_CH; i++) {
 		if (ofs->frames > 0u) {
 			det_core_offset_set(&core, i, ofs->mean[i]);
@@ -227,8 +255,7 @@ static void process(const struct acq_block *blk, uint64_t prev_us)
  */
 static void det_thread(void *p1, void *p2, void *p3)
 {
-	uint64_t prev_us = 0;
-	bool in_step = false; /* prev_us ist der Anker des Blocks unmittelbar davor */
+	uint64_t prev_us = 0; /* gültig, solange in_step */
 	struct acq_block blk;
 	struct acq_stats as;
 
@@ -242,7 +269,7 @@ static void det_thread(void *p1, void *p2, void *p3)
 			if (in_step) {
 				det_core_gap(&core);
 				rec_flush();
-				in_step = false;
+				in_step = false; /* zuletzt: gibt det_idle_wait() frei */
 			}
 			acq_stats_get(&as);
 			if (!as.running) {
@@ -256,6 +283,7 @@ static void det_thread(void *p1, void *p2, void *p3)
 		}
 		diag_alive(DIAG_WDT_DET);
 		if (cfg_gen() != cfg_seen && cfg_reload()) {
+			/* Block verwerfen: er kann noch mit den alten Werten aufgenommen sein */
 			in_step = false;
 			continue;
 		}
@@ -310,11 +338,26 @@ void det_start(void)
 	struct det_params p;
 	k_tid_t tid;
 
-	cfg_fetch(&p);
+	cfg_seen = cfg_gen();
+	cfg_get(&cfg);
+	cfg_apply(&p);
 	det_core_init(&core, &raster, &p, &ops);
 	tid = k_thread_create(&det_tcb, det_stack, K_THREAD_STACK_SIZEOF(det_stack), det_thread, NULL,
 			      NULL, NULL, DET_PRIORITY, K_FP_REGS, K_NO_WAIT);
 	(void)k_thread_name_set(tid, "det");
+}
+
+int det_idle_wait(k_timeout_t timeout)
+{
+	k_timepoint_t end = sys_timepoint_calc(timeout);
+
+	while (in_step) {
+		if (sys_timepoint_expired(end)) {
+			return -EAGAIN;
+		}
+		k_msleep(20);
+	}
+	return 0;
 }
 
 void det_info_get(struct det_info *info)

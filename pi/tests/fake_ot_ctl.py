@@ -3,10 +3,11 @@ cli_commissioner.cpp). Der Rückgabewert ist wie beim Original immer 0."""
 
 import sys
 
-QUIET, NOISY = 20, 15
+QUIET, NOISY = 20, 15  # Kanal 20 ist ruhig, Kanal 15 gestört; darauf bauen die Erwartungen in test_chan.py
 
 
 def answer(cmd: str) -> str:
+    """Antwort auf einen Befehl der OpenThread-Kommandozeile, Unbekanntes als ``Error 35``."""
     w = cmd.split()
     if w[:2] == ["scan", "energy"]:
         ch = int(w[3])
@@ -31,6 +32,8 @@ def answer(cmd: str) -> str:
     return fixed.get(cmd, "Error 35: InvalidCommand")
 
 
+# Mit Argumenten ein einzelner Befehl (OtCtl.run), sonst eine offene Sitzung über stdin (router_energy). Die
+# Energieberichte kommen wie beim Original erst nach "Done".
 if len(sys.argv) > 1:
     print(answer(" ".join(sys.argv[1:])))
 else:

@@ -19,6 +19,7 @@
 #include "adc_bus.h"
 #include "ads131m08_ll.h"
 
+/** Zustand des Simulators; Tests dürfen alles lesen und die Einstellungen setzen. */
 struct sim_ads {
 	/* Einstellungen des Tests */
 	bool analog_on;               /* false: kein DRDY (ANALOG_AUS) */
@@ -53,10 +54,23 @@ struct sim_ads {
 
 extern struct sim_ads sim;
 
-/* Simulator auf Standard (Analogteil an, ID 0x2801, Offsets 0) und Register auf Reset */
+/**
+ * @brief Simulator auf Standard (Analogteil an, ID 0x2801, Offsets 0) und Register auf Reset.
+ */
 void sim_ads_init(void);
+
+/**
+ * @brief Busschicht des Simulators ohne Flankenzähler.
+ *
+ * @return Busschicht für adc_init()
+ */
 const struct adc_bus *sim_ads_bus(void);
-/* Wie sim_ads_bus(), zusätzlich mit drdy_snapshot (Flankenzähler wie adc_bus_zephyr) */
+
+/**
+ * @brief Wie sim_ads_bus(), zusätzlich mit drdy_snapshot (Flankenzähler wie adc_bus_zephyr).
+ *
+ * @return Busschicht für adc_init()
+ */
 const struct adc_bus *sim_ads_bus_snapshot(void);
 
 #endif /* SIM_ADS_H */

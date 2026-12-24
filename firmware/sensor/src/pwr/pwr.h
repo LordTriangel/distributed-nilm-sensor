@@ -7,6 +7,10 @@
  * Abweichung vom Plan: In INBETRIEBNAHME (kein Thread-Datensatz) läuft die
  * Erfassung weiter, damit Einheiten ohne Funk am Labortisch messen können.
  *
+ * Alle Zustandswechsel laufen in einer eigenen Workqueue mit niedrigster
+ * Priorität. Die Funktionen hier lesen nur oder geben ihr Aufträge; acq
+ * meldet den Analogteil, ui verlangt das Lager, net liest für den Status.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -25,15 +29,16 @@
  */
 typedef int (*pwr_start_fn)(void);
 
+/** Aktueller Stand für Status, Anzeige und Shell. */
 struct pwr_info {
-	enum pwr_state state;
-	enum pwr_analog analog;
-	uint16_t vbat_mv;     /* geglättet, 0 = nicht lesbar */
-	uint8_t soc_pct;
-	uint8_t eh_on_pct;    /* seit dem letzten Lesen mit reset_eh */
-	bool eh_on;
-	int8_t temp_c;        /* Chiptemperatur des nRF */
-	uint8_t flags;        /* NILM_PWR_* */
+	enum pwr_state state; /**< Betriebszustand */
+	enum pwr_analog analog; /**< Zustand des Analogteils */
+	uint16_t vbat_mv;     /**< geglättet, 0 = nicht lesbar */
+	uint8_t soc_pct;      /**< geschätzter Ladestand in %, 255 = unbekannt */
+	uint8_t eh_on_pct;    /**< Zeitanteil mit Ernte in %, seit dem letzten Lesen mit reset_eh */
+	bool eh_on;           /**< Ernte gerade aktiv */
+	int8_t temp_c;        /**< Chiptemperatur des nRF */
+	uint8_t flags;        /**< NILM_PWR_* */
 };
 
 /**

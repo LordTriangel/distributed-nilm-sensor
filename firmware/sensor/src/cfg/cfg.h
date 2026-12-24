@@ -7,6 +7,10 @@
  * sich seit ihrer letzten Kopie etwas geändert hat. So gibt es keine
  * Rückrufe in fremde Threads.
  *
+ * Ohne eigenen Thread. Lesen dürfen alle; geändert wird über die Shell
+ * (cfg_set()) und im net-Thread (cfg_apply_remote()). Die Grenzen, die unten
+ * an den Feldern stehen, prüft cfg_check().
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -18,44 +22,59 @@
 
 #include "proto/nilm_proto.h"
 
+/** Kennung und Gegenstelle; kommt nie über Funk, nur über die Shell. */
 struct cfg_unit {
-	uint16_t unit_id;    /* 0 = nicht vergeben, dann sendet net nichts */
-	uint8_t server[16];  /* Mesh-Local-Adresse des Pi; alles 0 = CONFIG_NILM_SERVER_ADDR */
+	uint16_t unit_id;   /**< 0 = nicht vergeben, dann sendet net nichts */
+	uint8_t server[16]; /**< Mesh-Local-Adresse des Pi; alles 0 = CONFIG_NILM_SERVER_ADDR */
 };
 
+/** Einstellungen eines Kanals. */
 struct cfg_ch {
-	float cal_gain;
-	int32_t cal_offset;       /* LSB; Startwert, falls die Offset-Kurzmessung fehlt */
-	uint16_t thr_abs_ma;
-	uint16_t thr_rel_permille;
-	uint8_t enabled;
-	uint8_t raw_enabled;
-	uint8_t pga;
-	uint8_t cal_mode;         /* ADC-Modus der Kalibrierung (0 VLP, 1 LP, 2 HR) */
+	float cal_gain;            /**< Kalibrierfaktor, 0,5 bis 2 */
+	int32_t cal_offset;        /**< LSB; Startwert, falls die Offset-Kurzmessung fehlt */
+	uint16_t thr_abs_ma;       /**< kleinster Sprung, der als Event zählt, ab 5 mA */
+	uint16_t thr_rel_permille; /**< Schwelle im Verhältnis zum Strom in ‰, bis 500 */
+	uint8_t enabled;           /**< 1 = Kanal misst */
+	uint8_t raw_enabled;       /**< 1 = Rohdatenfenster zu Events aufheben */
+	uint8_t pga;               /**< PGA-Verstärkung, Zweierpotenz 1 bis 128 */
+	uint8_t cal_mode;          /**< ADC-Modus der Kalibrierung (0 VLP, 1 LP, 2 HR) */
 };
 
+/** Parameter der Ereigniserkennung (det). Halbschritt = halbe Netzperiode, 10 ms. */
 struct cfg_det {
+	/** Ruhekriterium in mA und in ‰ des Stroms, eines davon > 0; höchste Übergangsdauer */
 	uint16_t rest_ma, rest_permille, max_trans_ms;
+	/** Fenster W (1 bis 6) und Lücke G (0 bis 6) in Halbschritten, zusammen höchstens 8 */
 	uint8_t w_half, gap_half;
 };
 
+/** Rohdatenfenster um ein Event; pre_samples + post_samples höchstens 960. */
 struct cfg_raw {
+	/** Abtastwerte vor und nach dem Beginn; höchste Zahl der Fenster je Stunde */
 	uint16_t pre_samples, post_samples, max_per_hour;
 };
 
+/** Betrieb: Abstände von Messwerten, Abgleich und Funk. */
 struct cfg_op {
-	uint32_t poll_idle_ms;
+	uint32_t poll_idle_ms; /**< Abfrageabstand beim Parent in Ruhe, 100 bis 60000 ms */
+	/**
+	 * rms_interval_ms: Mittelungsdauer, Vielfaches von 1000. sync_interval_s,
+	 * status_interval_s: Abstände, ab 10 s. poll_active_ms: Abfrageabstand beim Parent
+	 * während eines Austauschs, ab 10. bundle_ms: so lange sammeln sich Events, bis 60000.
+	 * max_payload: größte Nutzlast in Byte, 146 bis 512.
+	 */
 	uint16_t rms_interval_ms, sync_interval_s, poll_active_ms, bundle_ms, status_interval_s,
 		max_payload;
 };
 
+/** Vollständige Konfiguration der Einheit, wie sie in den Settings liegt. */
 struct cfg {
-	struct cfg_unit unit;
-	uint16_t cfg_ver;     /* 0 = Werkseinstellung */
-	struct cfg_ch ch[NILM_N_CH];
-	struct cfg_det det;
-	struct cfg_raw raw;
-	struct cfg_op op;
+	struct cfg_unit unit;        /**< Kennung und Adresse des Pi */
+	uint16_t cfg_ver;            /**< 0 = Werkseinstellung */
+	struct cfg_ch ch[NILM_N_CH]; /**< Kanal 0 bis 7 */
+	struct cfg_det det;          /**< Ereigniserkennung */
+	struct cfg_raw raw;          /**< Rohdatenfenster */
+	struct cfg_op op;            /**< Abstände und Funk */
 };
 
 /* --- cfg_core.c: ohne Zephyr --- */

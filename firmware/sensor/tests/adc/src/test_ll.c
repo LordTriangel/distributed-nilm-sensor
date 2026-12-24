@@ -96,6 +96,13 @@ ZTEST(ads_ll_ext, test_id_valid)
 	zassert_false(ads_id_valid(0x2401)); /* ADS131M04 */
 }
 
+/**
+ * @brief Empfangenen Rahmen mit gültigem CRC bauen, alle übrigen Kanäle 0.
+ *
+ * @param[out] f Rahmen
+ * @param[in] st Statuswort
+ * @param[in] ch3 Messwert von Kanal 3 in LSB
+ */
 static void frame_with(uint8_t f[ADS_FRAME_BYTES], uint16_t st, int32_t ch3)
 {
 	uint16_t crc;

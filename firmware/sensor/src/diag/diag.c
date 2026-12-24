@@ -9,11 +9,13 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/random/random.h>
+#include <zephyr/sys/reboot.h>
 #include <zephyr/task_wdt/task_wdt.h>
 
 #include "diag.h"
 #include "proto/nilm_proto.h"
 #include "rec.h"
+#include "reset_reason.h"
 
 LOG_MODULE_REGISTER(diag, LOG_LEVEL_INF);
 
@@ -30,31 +32,33 @@ static bool wdt_ready;
 static uint32_t boot_id;
 static uint8_t reason;
 
-/**
- * @brief Bits von hwinfo in den Neustartgrund laut FORMAT.md 6 umsetzen.
- *
- * @param[in] cause ODER der RESET_*-Bits
- * @return Kode 1 bis 7; 0 = unbekannt
+/*
+ * Marke des Task-Watchdogs für den nächsten Start. Sie liegt im RAM, das der Startcode nicht
+ * löscht; nach dem Einschalten steht dort Zufall, deshalb die Magic. Ob das RAM den
+ * Software-Reset des nRF54LM20A übersteht: [prüfen am Gerät]. Falls nicht, meldet die Einheit wie
+ * bisher "Software".
  */
-static uint8_t map_reason(uint32_t cause)
-{
-	/* Reihenfolge: das Aussagekräftigste zuerst, die Bits sammeln sich an */
-	static const struct {
-		uint32_t bit;
-		uint8_t code;
-	} map[] = {
-		{ RESET_WATCHDOG, 3 }, { RESET_CPU_LOCKUP, 6 }, { RESET_LOW_POWER_WAKE, 7 },
-		{ RESET_BROWNOUT, 5 }, { RESET_SOFTWARE, 4 },   { RESET_PIN, 2 },
-		{ RESET_POR, 1 }, /* steht beim nRF54L für das Wecken durch VBUS */
-	};
+#define WDT_MAGIC 0x5744544Du /* "WDTM" */
+static __noinit struct {
+	uint32_t magic;
+	uint32_t ch; /* enum diag_wdt */
+} wdt_mark;
 
-	for (size_t i = 0; i < ARRAY_SIZE(map); i++) {
-		if (cause & map[i].bit) {
-			return map[i].code;
-		}
-	}
-	/* Der nRF54L meldet beim Einschalten kein Bit [prüfen am Gerät] */
-	return cause == 0u ? 1 : 0;
+/**
+ * @brief Rückruf des Task-Watchdogs: Marke setzen und neu starten.
+ *
+ * Läuft im Timer-Interrupt. Ohne Rückruf startet Zephyr selbst neu, aber ohne Spur, welcher Thread
+ * hing. Loggen hilft hier nicht, die Ausgabe käme vor dem Neustart nicht mehr heraus.
+ *
+ * @param[in] id Kanal in task_wdt, unbenutzt
+ * @param[in] arg überwachter Thread, enum diag_wdt
+ */
+static void wdt_expired(int id, void *arg)
+{
+	ARG_UNUSED(id);
+	wdt_mark.ch = (uint32_t)(uintptr_t)arg;
+	wdt_mark.magic = WDT_MAGIC;
+	sys_reboot(SYS_REBOOT_COLD);
 }
 
 const char *diag_reset_str(uint8_t r)
@@ -69,11 +73,14 @@ const char *diag_reset_str(uint8_t r)
 void diag_init(void)
 {
 	const struct device *hw = DEVICE_DT_GET_OR_NULL(DT_ALIAS(watchdog0));
+	bool expired = wdt_mark.magic == WDT_MAGIC;
 	uint32_t cause = 0;
 	int err;
 
+	wdt_mark.magic = 0; /* gilt nur für diesen einen Neustart */
+
 	if (hwinfo_get_reset_cause(&cause) == 0) {
-		reason = map_reason(cause);
+		reason = (uint8_t)reset_reason_map(cause, expired);
 		(void)hwinfo_clear_reset_cause();
 	}
 	do {
@@ -83,6 +90,10 @@ void diag_init(void)
 	wdt_ready = err == 0;
 	if (err) {
 		LOG_ERR("Watchdog startet nicht (%d)", err);
+	}
+	if (expired) {
+		LOG_ERR("Watchdog: Thread %s hat sich nicht gemeldet",
+			wdt_mark.ch == DIAG_WDT_DET ? "det" : "net");
 	}
 	LOG_INF("Neustart: %s (0x%x), boot_id %08x", diag_reset_str(reason), cause, boot_id);
 }
@@ -106,7 +117,7 @@ void diag_alive(enum diag_wdt ch)
 	}
 	key = k_spin_lock(&wdt_lock);
 	if (wdt_id[ch] < 0) {
-		wdt_id[ch] = task_wdt_add(wdt_ms[ch], NULL, NULL); /* NULL = Neustart */
+		wdt_id[ch] = task_wdt_add(wdt_ms[ch], wdt_expired, (void *)(uintptr_t)ch);
 	} else {
 		(void)task_wdt_feed(wdt_id[ch]);
 	}

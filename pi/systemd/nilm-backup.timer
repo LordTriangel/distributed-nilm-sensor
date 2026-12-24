@@ -1,3 +1,4 @@
+# Startet die Sicherung jede Nacht. Persistent=true holt einen verpassten Lauf nach dem Einschalten nach.
 [Unit]
 Description=NILM: nächtliche Sicherung
 

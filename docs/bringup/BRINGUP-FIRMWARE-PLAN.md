@@ -38,12 +38,12 @@ Siehe `firmware/bringup/README.md`. Pegel bei `bu set/get` sind physikalisch (0 
 |---|---|---|---|
 | A1 | nPM1300 antwortet, VBAT plausibel | BAT+ (U1.40) | 3,0–4,3 V |
 | A2 | DRDY pulst | D18 (P3.07), Takt, AVDD, DVDD | > 50 Flanken in 50 ms (Soll 200 mit X1, 97 mit Ersatztakt) |
-| A3 | DRDY-Periode | Taktfrequenz | ± 1 % um 2 × OSR / f_CLKIN: 250 µs (X1, 8,192 MHz), 512 µs (Ersatztakt 4 MHz) |
+| A3 | DRDY-Periode | Taktfrequenz | ± 1 % um 2 × OSR / f_CLKIN mit der OSR nach dem Reset (1024): 250 µs (X1, 8,192 MHz), 500 µs (X1, 4,096 MHz), 512 µs (Ersatztakt 4 MHz) |
 | A6 | ID lesen | D17 (CS), D8/D9/D10 (SCLK/MISO/MOSI), R1, R2 | oberes Byte 0x28 |
 | A7 | GAIN1 = 0x1234 schreiben, zurücklesen, Reset-Wert zurück | SPI in beide Richtungen | Quittung 0x4200 und Wert gleich |
 | A5 | RESET-Bit löschen, Reset über SYNC/RESET, Bit muss wieder stehen | D16 (P3.05), R4 | STATUS Bit 10: 0, dann 1 |
-| A4 | `clk_en` low lässt DRDY stehen, high startet wieder | D12 (P3.01), R16, X1-OE | 0 Flanken aus, > 20 an; `SKIP` mit Ersatztakt |
-| A8 | Ausgangs-CRC über 500 ms nach `bu ads init` | Signalqualität SPI | 0 Fehler |
+| A4 | `clk_en` low lässt DRDY stehen, high startet wieder | D12 (P3.01), R16, X1-OE | 0 Flanken aus, an mehr als die Hälfte der erwarteten; `SKIP` mit Ersatztakt |
+| A8 | Ausgangs-CRC über 500 ms nach `bu ads init` | Signalqualität SPI | 0 Fehler, mindestens 99 % der erwarteten Rahmen, höchstens 1 verpasst |
 | A9 | je Kanal ohne SCT: Offset und Rauschen | Messkanäle, AVDD, REFIN | Rauschen < 200 LSB eff., Offset < 10000 LSB (~±1,43 mV ohne Global-Chop) [Schätzung; am 19.12.2026 nach Einheit-01-Bring-Up von 2000 auf 10000 LSB angepasst] |
 | A10 | EH_ON lesen | D11 (P3.00), U7 | INFO; ohne Harvest 0. Volle Prüfung im Harvest-Test |
 | A11 | Taster (nur `bu all i`) | D6/D7 (P1.08/P1.09) | Druck innerhalb 10 s |

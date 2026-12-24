@@ -16,6 +16,12 @@
 static char lines[MAX_LINES][256];
 static unsigned int n_lines;
 
+/**
+ * @brief Rückruf für capout: Zeile in lines ablegen und zählen.
+ *
+ * @param[in] ctx unbenutzt
+ * @param[in] line ausgegebene Zeile
+ */
 static void collect(void *ctx, const char *line)
 {
 	ARG_UNUSED(ctx);
@@ -25,6 +31,11 @@ static void collect(void *ctx, const char *line)
 	n_lines++;
 }
 
+/**
+ * @brief Vor jedem Test: gesammelte Zeilen verwerfen.
+ *
+ * @param[in] fixture unbenutzt
+ */
 static void before(void *fixture)
 {
 	ARG_UNUSED(fixture);
@@ -72,6 +83,7 @@ ZTEST(capout, test_data_ring_and_full_frames)
 	zassert_str_equal(lines[1], "CAP END lines=1 bytes=18");
 }
 
+/* 51 Byte passen nicht in eine Zeile zu 48: der Rest steht mit Offset 0x30 in der zweiten */
 ZTEST(capout, test_line_split)
 {
 	static uint8_t buf[17 * 3];

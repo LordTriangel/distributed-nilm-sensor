@@ -8,6 +8,11 @@
 
 #include "vector_check.h"
 
+/**
+ * @brief Alle Vektoren und Zusatzprüfungen ausführen, Fehler ausgeben.
+ *
+ * @return 0, wenn alles bestanden ist, sonst 1
+ */
 int main(void)
 {
 	unsigned int failed = 0;

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <errno.h>
 #include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -19,12 +20,13 @@ LOG_MODULE_REGISTER(rec, LOG_LEVEL_INF);
 #define REC_STACK    2560
 #define REC_PRIORITY K_PRIO_PREEMPT(3)
 
-enum rec_what { REC_EVENT, REC_RMS, REC_FLUSH };
+enum rec_what { REC_EVENT, REC_RMS, REC_FLUSH, REC_SYNC };
 
+/* Auftrag in der Warteschlange */
 struct rec_item {
-	uint8_t what;
-	uint8_t mask;
-	struct det_slot *slot;
+	uint8_t what;          /* enum rec_what, wählt das Glied der Union */
+	uint8_t mask;          /* nur REC_RMS: freigegebene Kanäle */
+	struct det_slot *slot; /* nur REC_EVENT: Rohdatenfenster oder NULL */
 	union {
 		struct nilm_event ev;
 		struct {
@@ -36,6 +38,7 @@ struct rec_item {
 
 /* Platz für einen Schwung Events auf allen Kanälen, während ein Sektor gelöscht wird */
 K_MSGQ_DEFINE(rec_q, sizeof(struct rec_item), 32, 8);
+static K_SEM_DEFINE(sync_sem, 0, 1); /* REC_SYNC ist abgearbeitet */
 static atomic_t dropped;
 
 /**
@@ -48,6 +51,7 @@ static void put(const struct rec_item *it)
 	if (k_msgq_put(&rec_q, it, K_NO_WAIT) != 0) {
 		(void)atomic_inc(&dropped);
 		if (it->slot != NULL) {
+			/* sonst bliebe das Fenster für det für immer belegt */
 			it->slot->state = DET_SLOT_FREE;
 		}
 	}
@@ -70,6 +74,19 @@ void rec_rms(uint64_t t_us, const uint16_t ma[NILM_N_CH], uint8_t ch_mask)
 void rec_flush(void)
 {
 	put(&(struct rec_item){ .what = REC_FLUSH });
+}
+
+int rec_sync(k_timeout_t timeout)
+{
+	const struct rec_item it = { .what = REC_SYNC };
+	k_timepoint_t end = sys_timepoint_calc(timeout);
+
+	k_sem_reset(&sync_sem);
+	/* anders als put(): auf Platz warten, denn dieser Auftrag darf nicht verloren gehen */
+	if (k_msgq_put(&rec_q, &it, timeout) != 0) {
+		return -EAGAIN;
+	}
+	return k_sem_take(&sync_sem, sys_timepoint_timeout(end)) ? -EAGAIN : 0;
 }
 
 uint32_t rec_dropped(void)
@@ -155,6 +172,9 @@ static void rec_thread(void *p1, void *p2, void *p3)
 				LOG_ERR("RMS-Reihe nicht gespeichert (%d)", err);
 			}
 			net_kick();
+		}
+		if (it.what == REC_SYNC) {
+			k_sem_give(&sync_sem); /* erst nach dem Schreiben der Reihe */
 		}
 	}
 }

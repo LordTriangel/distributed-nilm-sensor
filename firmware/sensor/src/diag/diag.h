@@ -1,6 +1,7 @@
 /*
  * Diagnose (Softwareplan 4.9, 4.11): Zeitbasis, Neustartgrund, Watchdog,
- * Prüfeingang für die Zeitkette.
+ * Prüfeingang für die Zeitkette. Ohne eigenen Thread; main ruft diag_init()
+ * und diag_trigger_init(), det und net melden sich mit diag_alive().
  *
  * SPDX-License-Identifier: MIT
  */
@@ -11,9 +12,10 @@
 #include <stdint.h>
 #include <zephyr/kernel.h>
 
-/* Kennung des Prüfeingangs im Feld det eines Events (FORMAT.md 3) */
+/** Kennung des Prüfeingangs im Feld det eines Events (FORMAT.md 3) */
 #define DIAG_DET_TRIGGER 255u
 
+/** Überwachte Threads: det und net. */
 enum diag_wdt { DIAG_WDT_DET = 0, DIAG_WDT_NET, DIAG_WDT_COUNT };
 
 /**

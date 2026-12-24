@@ -1,4 +1,6 @@
 /*
+ * Sammler für 1-s-Werte (rms_pack): volle Reihe, Lücken, Mittelung.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -9,12 +11,25 @@
 static struct rms_pack p;
 static uint16_t v[8] = { 10, 20, 30, 40, 50, 60, 70, 80 };
 
+/**
+ * @brief Vor jedem Test: leerer Sammler mit 1 s Intervall.
+ *
+ * @param[in] f unbenutzt
+ */
 static void before(void *f)
 {
 	ARG_UNUSED(f);
 	rms_pack_init(&p, 1000);
 }
 
+/**
+ * @brief Die Werte aus v als eine Sekunde aufnehmen.
+ *
+ * @param[in] t_s Ende der Sekunde in s
+ * @param[in] mask Kanalmaske
+ * @param[in] interval Mittelungsdauer in ms
+ * @return wie rms_pack_add()
+ */
 static bool add(uint64_t t_s, uint8_t mask, uint16_t interval)
 {
 	return rms_pack_add(&p, t_s * 1000000u, v, mask, interval);
@@ -49,6 +64,7 @@ ZTEST(rms_pack, test_gap_and_mask_change_end_the_packet)
 	zassert_false(rms_pack_flush(&p));
 }
 
+/* 0 und 100 mA: der Effektivwert ist 71, der einfache Mittelwert wäre 50 */
 ZTEST(rms_pack, test_longer_interval_is_rms_of_seconds)
 {
 	v[0] = 0;

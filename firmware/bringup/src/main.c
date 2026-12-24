@@ -12,9 +12,18 @@
 
 #include "bu.h"
 
+/* Offene Kommandomenge: jede Datei hängt ihre Befehle mit SHELL_SUBCMD_ADD((bu), ...) an */
 SHELL_SUBCMD_SET_CREATE(sub_bu, (bu));
 SHELL_CMD_REGISTER(bu, &sub_bu, "Bring-Up der Sensoreinheit (bu all = alle Prüfungen)", NULL);
 
+/**
+ * @brief `bu info`: Board, Build, Reset-Grund, Laufzeit und Soll-Takte zeigen.
+ *
+ * @param[in] sh Shell für die Ausgabe
+ * @param[in] argc unbenutzt
+ * @param[in] argv unbenutzt
+ * @return 0
+ */
 static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 {
 	uint32_t cause = 0;
@@ -34,6 +43,14 @@ static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 }
 SHELL_SUBCMD_ADD((bu), info, NULL, "Board, Build, Reset-Grund, Takt", cmd_info, 1, 0);
 
+/**
+ * @brief Pins, DRDY-Interrupt und SPI einrichten; danach läuft alles über die Shell.
+ *
+ * Ein Fehler wird nur gemeldet: Auf einer halb funktionierenden Platine sollen die übrigen Befehle
+ * weiter gehen.
+ *
+ * @return immer 0
+ */
 int main(void)
 {
 	int err;

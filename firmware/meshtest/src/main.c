@@ -5,7 +5,8 @@
  *   t4 reist mit der Folgeanfrage).
  * - Simulierte Schaltereignisse (UDP 5691): Zeitstempel auf der Einheitenuhr,
  *   Quittung vom Pi, Wiederholung bei Ausbleiben (Stop-and-wait).
- * - Herzschlag ohne Quittung (roher Paketverlust, Ausfallzeiten, Parent, RSSI).
+ * - Herzschlag ohne Wiederholung (roher Paketverlust, Ausfallzeiten, Parent,
+ *   RSSI). Der Pi quittiert ihn; das zeigt nur die Anzeige des Reichweitentests.
  * - Ereignisquelle: Trigger-Pin (Ausgang = Generator, Eingang = Flanken-ISR)
  *   oder Shell-Kommando.
  *
@@ -40,20 +41,22 @@
 LOG_MODULE_REGISTER(mt, LOG_LEVEL_INF);
 
 #define PORT_SYNC 5690
-#define PORT_DATA 5691
-#define PROTO_VER 1
+#define PORT_DATA 5691 /* Ereignisse und Herzschläge */
+#define PROTO_VER 1    /* Testformat, nicht das Format aus proto/FORMAT.md */
 
+/* Pakettypen, Gegenstelle: tools/meshtest/mt_server.py */
 #define T_SYNC_REQ  1
 #define T_SYNC_RSP  2
-#define T_SYNC_FIN  3
+#define T_SYNC_FIN  3 /* Nachtrag: liefert nur das letzte t4 */
 #define T_EVENT     10
 #define T_EVENT_ACK 11
 #define T_HB        12
 #define T_HB_ACK    13
 
-#define EVQ_LEN     128
-#define EV_MAX_TRY  6
+#define EVQ_LEN     128 /* Ereignisse, die ein Netzausfall überbrücken darf */
+#define EV_MAX_TRY  6   /* Sendeversuche je Ereignis */
 
+/* Einstellungen, liegen als Ganzes unter "mt/cfg" im Flash */
 struct mt_cfg {
 	otIp6Address server;
 	uint8_t have_server;
@@ -79,7 +82,12 @@ static struct mt_cfg cfg = {
 
 static struct otInstance *ot;
 
-/* Aufruf mit gehaltenem OT-Mutex */
+/**
+ * @brief Sendeleistung und Nachbarfilter aus cfg in OpenThread übernehmen.
+ *
+ * Aufruf mit gehaltenem OT-Mutex. Löscht dabei jeden Filtereintrag, auch einen über
+ * "ot macfilter" gesetzten.
+ */
 static void radio_apply(void)
 {
 	otExtAddress a;
@@ -95,17 +103,18 @@ static void radio_apply(void)
 	}
 }
 
+/* Ein Schaltereignis */
 struct ev {
-	uint64_t t_us;
-	uint32_t seq;
-	uint16_t trig;
-	uint8_t src;   /* 1 Pin-Ausgang, 2 Pin-Eingang, 3 Shell */
-	uint8_t level;
+	uint64_t t_us; /* Einheitenzeit in us */
+	uint32_t seq;  /* fortlaufend ab 1 seit dem Start */
+	uint16_t trig; /* laufende Nummer der Flanke bzw. des Markers */
+	uint8_t src;   /* 1 Pin-Ausgang, 2 Pin-Eingang, 3 Shell, 4 Marker-Taster */
+	uint8_t level; /* Pegel nach der Flanke */
 };
 
 static struct otInstance *ot;
 static otUdpSocket sock;
-static uint32_t boot_id;
+static uint32_t boot_id; /* Zufallszahl je Start, trennt die Zeitepochen beim Auswerten */
 static const uint16_t unit_id = CONFIG_MT_UNIT_ID;
 
 static const struct gpio_dt_spec trig = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), trig_gpios);
@@ -113,38 +122,41 @@ static struct gpio_callback trig_cb;
 
 /* Ereignis-Warteschlange (ISR schreibt, Workqueue liest) */
 K_MSGQ_DEFINE(evq, sizeof(struct ev), EVQ_LEN, 4);
-static struct ev cur;
+static struct ev cur;       /* Ereignis, dessen Quittung aussteht */
 static bool cur_valid;
-static uint8_t cur_try;
+static uint8_t cur_try;     /* 0 = erster Versuch */
 static uint32_t ev_seq;
 static uint16_t trig_cnt;
 
 /* Zeitabgleich */
 static uint16_t sync_seq;
-static uint16_t sync_prev_seq = 0xFFFF;
-static uint64_t sync_prev_t4;
-static uint8_t sync_left;
+static uint16_t sync_prev_seq = 0xFFFF; /* letzte beantwortete Anfrage, 0xFFFF = keine */
+static uint64_t sync_prev_t4;           /* Empfangszeit ihrer Antwort in us */
+static uint8_t sync_left;               /* offene Anfragen der Serie */
 static bool sync_active;
 
-/* Zähler */
+/* Zähler seit dem Start */
 static struct {
 	uint32_t ev_tx, ev_retx, ev_acked, ev_failed, ev_dropped;
 	uint32_t sync_tx, sync_rx, hb_tx, tx_err;
 	uint32_t detach_cnt, parent_changes;
 	uint64_t t_detach_us, t_attach_us;
-	uint32_t last_outage_ms;
+	uint32_t last_outage_ms; /* Dauer des letzten Abrisses */
 } cnt;
 
 static uint32_t hb_seq;
 /* Reichweitentest: Quittungen der letzten 20 Herzschläge, Laufzeit, Marker */
 #define HB_WIN 20
-static uint32_t hb_ack_mask;
+static uint32_t hb_ack_mask; /* Bit k = Herzschlag vor k Schlägen quittiert, Bit 0 = jüngster */
 static uint64_t hb_t_send;
 static uint32_t hb_rtt_ms;
 static uint16_t marker_cnt;
+/* Poll-Periode ohne offenen Austausch, 0 = Standard; mit Anzeige kürzer, damit die
+ * Quittungen der Herzschläge rechtzeitig für das Fenster ankommen
+ */
 #define BASE_POLL_MS (IS_ENABLED(CONFIG_MT_OLED) ? 300 : 0)
 static uint8_t last_role;
-static uint16_t last_parent = 0xFFFF;
+static uint16_t last_parent = 0xFFFF; /* RLOC16, 0xFFFF = noch keiner */
 
 static void ev_work_fn(struct k_work *w);
 static void sync_work_fn(struct k_work *w);
@@ -155,17 +167,35 @@ static K_WORK_DELAYABLE_DEFINE(sync_work, sync_work_fn);
 static K_WORK_DELAYABLE_DEFINE(hb_work, hb_work_fn);
 static K_WORK_DELAYABLE_DEFINE(gen_work, gen_work_fn);
 
+/**
+ * @brief Einheitenzeit lesen; Grundlage aller Zeitstempel des Tests.
+ *
+ * Auch im Interrupt aufrufbar.
+ *
+ * @return Zeit seit dem Start in us (Auflösung: ein Tick des Kernels)
+ */
 static inline uint64_t now_us(void)
 {
 	return k_ticks_to_us_floor64(k_uptime_ticks());
 }
 
+/**
+ * @brief Prüfen, ob der Knoten als Sleepy End Device (SED) läuft.
+ *
+ * @return true, wenn der Empfänger im Leerlauf aus ist und der Knoten beim Parent pollt
+ */
 static bool is_sleepy(void)
 {
 	return !otThreadGetLinkMode(ot).mRxOnWhenIdle;
 }
 
-/* Aufruf mit gehaltenem OT-Mutex */
+/**
+ * @brief Poll-Periode an den laufenden Austausch anpassen (nur SED, sonst ohne Wirkung).
+ *
+ * Aufruf mit gehaltenem OT-Mutex. Vorrang: Zeitabgleich, dann offenes Ereignis, dann
+ * BASE_POLL_MS. Schnelles Pollen verkürzt nur die Wartezeit auf Antworten: der Parent hält sie
+ * zurück, bis das SED fragt.
+ */
 static void poll_update(void)
 {
 	uint32_t p = BASE_POLL_MS;
@@ -181,7 +211,19 @@ static void poll_update(void)
 	(void)otLinkSetPollPeriod(ot, p); /* 0 = Standard aus dem Child-Timeout bzw. Kconfig */
 }
 
-/* Aufruf mit gehaltenem OT-Mutex */
+/**
+ * @brief Nutzlast als UDP-Paket an den Testserver (cfg.server) schicken.
+ *
+ * Aufruf mit gehaltenem OT-Mutex. Zählt Fehler in cnt.tx_err, außer wenn kein Server gesetzt ist.
+ *
+ * @param[in] port Zielport, PORT_SYNC oder PORT_DATA
+ * @param[in] buf Nutzlast
+ * @param[in] len Länge in Byte
+ * @retval 0 an OpenThread übergeben; das heißt nicht, dass das Paket ankommt
+ * @retval -ENOTCONN keine Serveradresse gesetzt
+ * @retval -ENOMEM kein Nachrichtenpuffer frei
+ * @retval -EIO OpenThread hat das Paket abgelehnt
+ */
 static int udp_send(uint16_t port, const uint8_t *buf, uint16_t len)
 {
 	otMessageInfo mi;
@@ -211,6 +253,13 @@ static int udp_send(uint16_t port, const uint8_t *buf, uint16_t len)
 	return 0;
 }
 
+/**
+ * @brief Gemeinsamen Paketkopf schreiben: Version, Typ, unit_id, boot_id (8 Byte, Little-Endian).
+ *
+ * @param[out] p Ziel, mindestens 8 Byte
+ * @param[in] type Pakettyp, T_*
+ * @return Zeiger hinter den Kopf
+ */
 static uint8_t *put_hdr(uint8_t *p, uint8_t type)
 {
 	*p++ = PROTO_VER;
@@ -224,6 +273,14 @@ static uint8_t *put_hdr(uint8_t *p, uint8_t type)
 
 /* ---------- Zeitabgleich ---------- */
 
+/**
+ * @brief Anfrage oder Nachtrag des Zeitabgleichs senden (28 Byte).
+ *
+ * t4 einer Antwort kennt nur die Einheit; es reist deshalb als sync_prev_t4 im nächsten Paket mit.
+ * Aufruf aus der System-Workqueue, nimmt den OT-Mutex.
+ *
+ * @param[in] type T_SYNC_REQ (der Pi antwortet) oder T_SYNC_FIN (letztes t4, ohne Antwort)
+ */
 static void sync_send(uint8_t type)
 {
 	uint8_t b[28];
@@ -243,6 +300,15 @@ static void sync_send(uint8_t type)
 	openthread_mutex_unlock();
 }
 
+/**
+ * @brief Zeitabgleich-Serie abarbeiten; System-Workqueue, ein Schritt je Aufruf.
+ *
+ * Ablauf: Serie öffnen und Poll-Periode senken, cfg.sync_n Anfragen im Abstand
+ * cfg.sync_gap_ms, dann Nachtrag und Pause von cfg.sync_period_s. Ohne Netz oder Server fällt
+ * die Serie aus, und der nächste Versuch folgt nach der Pause.
+ *
+ * @param[in] w unbenutzt
+ */
 static void sync_work_fn(struct k_work *w)
 {
 	ARG_UNUSED(w);
@@ -265,6 +331,7 @@ static void sync_work_fn(struct k_work *w)
 		sync_left--;
 		sync_seq++;
 		sync_send(T_SYNC_REQ);
+		/* Zufallsanteil, damit Knoten nicht im Gleichtakt senden */
 		k_work_reschedule(&sync_work,
 				  K_MSEC(cfg.sync_gap_ms + sys_rand32_get() % 40));
 		return;
@@ -284,6 +351,12 @@ resched:
 
 /* ---------- Ereignisse ---------- */
 
+/**
+ * @brief Das offene Ereignis cur senden (36 Byte), Nummer des Versuchs aus cur_try.
+ *
+ * Jeder Versuch trägt denselben Ereignis-Zeitstempel, aber seine eigene Sendezeit. Aufruf aus
+ * der System-Workqueue, nimmt den OT-Mutex.
+ */
 static void ev_send_cur(void)
 {
 	uint8_t b[36];
@@ -313,6 +386,15 @@ static void ev_send_cur(void)
 	openthread_mutex_unlock();
 }
 
+/**
+ * @brief Ereignisse einzeln senden und auf Quittung warten (Stop-and-wait); System-Workqueue.
+ *
+ * Läuft sofort nach einem neuen Ereignis oder einer Quittung, sonst nach Ablauf der Wartezeit.
+ * Nach EV_MAX_TRY Versuchen wird das Ereignis aufgegeben (cnt.ev_failed). Solange die Verbindung
+ * fehlt, zählen Versuche nicht, und das Ereignis bleibt liegen.
+ *
+ * @param[in] w unbenutzt
+ */
 static void ev_work_fn(struct k_work *w)
 {
 	ARG_UNUSED(w);
@@ -343,9 +425,21 @@ static void ev_work_fn(struct k_work *w)
 		return;
 	}
 	ev_send_cur();
+	/* Wartezeit verdoppelt sich je Versuch, höchstens auf das Achtfache */
 	k_work_reschedule(&ev_work, K_MSEC((uint32_t)cfg.ack_ms << MIN(cur_try, 3)));
 }
 
+/**
+ * @brief Ereignis nummerieren und in die Warteschlange stellen, ohne zu blockieren.
+ *
+ * Auch im Interrupt aufrufbar. Ist die Schlange voll, geht das Ereignis verloren
+ * (cnt.ev_dropped); seine Nummer ist dann verbraucht, die Lücke ist beim Empfänger sichtbar.
+ *
+ * @param[in] t_us Zeitpunkt des Ereignisses, Einheitenzeit in us
+ * @param[in] src Quelle: 1 Pin-Ausgang, 2 Pin-Eingang, 3 Shell, 4 Marker-Taster
+ * @param[in] level Pegel nach der Flanke, 0 ohne Pin
+ * @param[in] trig_no laufende Nummer der Flanke bzw. des Markers
+ */
 static void ev_push(uint64_t t_us, uint8_t src, uint8_t level, uint16_t trig_no)
 {
 	struct ev e = { .t_us = t_us, .src = src, .level = level, .trig = trig_no };
@@ -360,6 +454,15 @@ static void ev_push(uint64_t t_us, uint8_t src, uint8_t level, uint16_t trig_no)
 	}
 }
 
+/**
+ * @brief Interrupt: Flanke am Trigger-Pin (Eingang) als Ereignis mit Zeitstempel melden.
+ *
+ * Die Zeit wird als Erstes gelesen, damit der Rest der ISR sie nicht verschiebt.
+ *
+ * @param[in] dev unbenutzt
+ * @param[in] cb unbenutzt
+ * @param[in] pins unbenutzt
+ */
 static void trig_isr(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
 {
 	uint64_t t = now_us();
@@ -370,6 +473,14 @@ static void trig_isr(const struct device *dev, struct gpio_callback *cb, uint32_
 	ev_push(t, 2, gpio_pin_get_dt(&trig), ++trig_cnt);
 }
 
+/**
+ * @brief Generator: Trigger-Pin umschalten und die Flanke als Ereignis melden; System-Workqueue.
+ *
+ * Plant sich mit zufälligem Abstand cfg.gen_min_ms bis cfg.gen_max_ms neu ein. Endet von
+ * selbst, wenn der Pin kein Ausgang mehr ist oder der Generator abgeschaltet wurde.
+ *
+ * @param[in] w unbenutzt
+ */
 static void gen_work_fn(struct k_work *w)
 {
 	static uint8_t level;
@@ -381,6 +492,7 @@ static void gen_work_fn(struct k_work *w)
 		return;
 	}
 	level ^= 1;
+	/* ohne Unterbrechung, damit der Zeitstempel zur Flanke passt */
 	key = irq_lock();
 	gpio_pin_set_dt(&trig, level);
 	t = now_us();
@@ -390,6 +502,9 @@ static void gen_work_fn(struct k_work *w)
 		sys_rand32_get() % (cfg.gen_max_ms - cfg.gen_min_ms + 1)));
 }
 
+/**
+ * @brief Trigger-Pin nach cfg.pin_mode einrichten und bei Bedarf den Generator starten.
+ */
 static void pin_apply(void)
 {
 	if (!gpio_is_ready_dt(&trig)) {
@@ -411,11 +526,20 @@ static void pin_apply(void)
 
 /* ---------- Herzschlag ---------- */
 
+/**
+ * @brief Herzschlag mit Netzzustand und Zählern senden (54 Byte); System-Workqueue.
+ *
+ * Plant sich vor allem anderen neu ein, damit der Takt cfg.hb_ms nicht von der Sendedauer
+ * abhängt. Ohne Netz oder Server wird nichts gesendet und keine Nummer verbraucht: Lücken in
+ * hb_seq beim Empfänger sind also Paketverluste, keine Abrisse. Nimmt den OT-Mutex.
+ *
+ * @param[in] w unbenutzt
+ */
 static void hb_work_fn(struct k_work *w)
 {
 	uint8_t b[64];
 	uint8_t *p = put_hdr(b, T_HB);
-	int8_t rssi_avg = 127, rssi_last = 127;
+	int8_t rssi_avg = 127, rssi_last = 127; /* 127 = unbekannt */
 	otRouterInfo pi;
 	uint16_t parent = 0xFFFF;
 
@@ -474,6 +598,7 @@ static void hb_work_fn(struct k_work *w)
 		sys_put_le16((uint16_t)(mc->mTxErrAbort + mc->mTxErrBusyChannel), p);
 		p += 2;
 	}
+	/* Fenster weiterschieben: der neue Herzschlag belegt Bit 0, noch ohne Quittung */
 	hb_ack_mask <<= 1;
 	hb_t_send = now_us();
 	if (udp_send(PORT_DATA, b, (uint16_t)(p - b)) == 0) {
@@ -484,6 +609,16 @@ static void hb_work_fn(struct k_work *w)
 
 /* ---------- Empfang (OT-Thread, Mutex gehalten) ---------- */
 
+/**
+ * @brief Rückruf von OpenThread: Antworten des Testservers auswerten.
+ *
+ * Läuft im OT-Thread mit gehaltenem Mutex. Die Empfangszeit wird als Erstes gelesen; sie ist t4 des
+ * Zeitabgleichs. Fremde oder zu kurze Pakete werden still verworfen.
+ *
+ * @param[in] ctx unbenutzt
+ * @param[in] msg empfangenes Paket
+ * @param[in] info Absender; der Quellport trennt Zeitabgleich und Daten
+ */
 static void udp_rx(void *ctx, otMessage *msg, const otMessageInfo *info)
 {
 	uint64_t t4 = now_us();
@@ -500,7 +635,7 @@ static void udp_rx(void *ctx, otMessage *msg, const otMessageInfo *info)
 		sync_prev_t4 = t4;
 		cnt.sync_rx++;
 	} else if (info->mPeerPort == PORT_DATA && b[1] == T_HB_ACK) {
-		uint32_t age = hb_seq - sys_get_le32(&b[8]);
+		uint32_t age = hb_seq - sys_get_le32(&b[8]); /* wie viele Schläge zurück */
 
 		if (age < 32) {
 			hb_ack_mask |= BIT(age);
@@ -509,6 +644,7 @@ static void udp_rx(void *ctx, otMessage *msg, const otMessageInfo *info)
 			hb_rtt_ms = (uint32_t)((t4 - hb_t_send) / 1000);
 		}
 	} else if (info->mPeerPort == PORT_DATA && b[1] == T_EVENT_ACK) {
+		/* verspätete Quittungen früherer Ereignisse passen nicht zu cur und zählen nicht */
 		if (cur_valid && sys_get_le32(&b[8]) == cur.seq) {
 			cnt.ev_acked++;
 			cur_valid = false;
@@ -517,6 +653,15 @@ static void udp_rx(void *ctx, otMessage *msg, const otMessageInfo *info)
 	}
 }
 
+/**
+ * @brief Rückruf von OpenThread: Abrisse, Ausfalldauer und Wechsel des Parent zählen.
+ *
+ * Läuft im OT-Thread mit gehaltenem Mutex. Nach einem (Wieder-)Beitritt startet 200 ms später eine
+ * Zeitabgleich-Serie.
+ *
+ * @param[in] flags was sich geändert hat, OT_CHANGED_*
+ * @param[in] user unbenutzt
+ */
 static void state_cb(otChangedFlags flags, void *user)
 {
 	ARG_UNUSED(user);
@@ -567,9 +712,19 @@ static const struct gpio_dt_spec btn = GPIO_DT_SPEC_GET(DT_ALIAS(sw2), gpios);
 static struct gpio_callback btn_cb;
 static bool oled_ok;
 
+/**
+ * @brief Interrupt des Marker-Tasters: Marker hochzählen und als Ereignis (Quelle 4) melden.
+ *
+ * Der Marker teilt den Reichweitentest in Abschnitte (Auswertung: tools/meshtest/mt_range.py).
+ * Weitere Flanken innerhalb von 400 ms gelten als Prellen.
+ *
+ * @param[in] dev unbenutzt
+ * @param[in] cb unbenutzt
+ * @param[in] pins unbenutzt
+ */
 static void btn_isr(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
 {
-	static int64_t last;
+	static int64_t last; /* letzte gültige Betätigung in ms */
 	int64_t t = k_uptime_get();
 
 	ARG_UNUSED(dev);
@@ -585,6 +740,14 @@ static void btn_isr(const struct device *dev, struct gpio_callback *cb, uint32_t
 static void oled_work_fn(struct k_work *w);
 static K_WORK_DELAYABLE_DEFINE(oled_work, oled_work_fn);
 
+/**
+ * @brief Anzeige des Reichweitentests alle 500 ms neu zeichnen; System-Workqueue.
+ *
+ * Vier Zeilen: Rolle und Parent, RSSI (letzter/Mittel), quittierte Herzschläge und Marker,
+ * Urteil und Laufzeit. Nimmt den OT-Mutex für die RSSI-Werte.
+ *
+ * @param[in] w unbenutzt
+ */
 static void oled_work_fn(struct k_work *w)
 {
 	char l[4][16];
@@ -612,6 +775,7 @@ static void oled_work_fn(struct k_work *w)
 		snprintf(l[0], 16, "%s P:%04x", last_role == OT_DEVICE_ROLE_CHILD ?
 			 (is_sleepy() ? "SED" : "KND") : "RTR", last_parent);
 		snprintf(l[1], 16, "%d/%d dBm", rssi, rssi_avg);
+		/* Grenzen des Urteils [Schätzung]: 19 bzw. 15 von HB_WIN Schlägen, -85 dBm */
 		q = (ok >= 19 && rssi_avg > -85) ? "GUT" : (ok >= 15 ? "GRENZE" : "SCHLECHT");
 	}
 	snprintf(l[2], 16, "%2d/%d M%u", ok, HB_WIN, marker_cnt);
@@ -623,6 +787,11 @@ static void oled_work_fn(struct k_work *w)
 	cfb_framebuffer_finalize(oled);
 }
 
+/**
+ * @brief OLED und Marker-Taster einrichten und die Anzeige starten.
+ *
+ * Ohne OLED arbeitet der Taster trotzdem.
+ */
 static void oled_start(void)
 {
 	if (!device_is_ready(oled) || cfb_framebuffer_init(oled) != 0) {
@@ -632,6 +801,7 @@ static void oled_start(void)
 			uint8_t fw, fh;
 
 			cfb_get_font_size(oled, i, &fw, &fh);
+			/* 10 x 16 Pixel: vier Zeilen zu 16 Pixel, siehe oled_work_fn() */
 			if (fw == 10 && fh == 16) {
 				cfb_framebuffer_set_font(oled, i);
 			}
@@ -653,6 +823,17 @@ static struct openthread_state_changed_callback ot_cb = { .otCallback = state_cb
 
 /* ---------- Einstellungen ---------- */
 
+/**
+ * @brief Rückruf der Settings: gespeicherte Einstellungen "mt/cfg" nach cfg laden.
+ *
+ * Passt die Länge nicht (anderer Aufbau von struct mt_cfg), bleiben die Startwerte.
+ *
+ * @param[in] name Schlüssel unterhalb von "mt"
+ * @param[in] len Länge des gespeicherten Werts in Byte
+ * @param[in] read_cb liest den Wert
+ * @param[in] cb_arg Argument für read_cb
+ * @return immer 0
+ */
 static int mt_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg)
 {
 	if (strcmp(name, "cfg") == 0 && len == sizeof(cfg)) {
@@ -664,6 +845,15 @@ SETTINGS_STATIC_HANDLER_DEFINE(mt, "mt", NULL, mt_set, NULL, NULL);
 
 /* ---------- Shell ---------- */
 
+/**
+ * @brief Kommando "mt server <ipv6>": Adresse des Pi setzen (dauerhaft erst mit "mt save").
+ *
+ * @param[in] sh Shell
+ * @param[in] argc Zahl der Argumente
+ * @param[in] argv argv[1] = IPv6-Adresse
+ * @retval 0 übernommen
+ * @retval -EINVAL Adresse ungültig
+ */
 static int cmd_server(const struct shell *sh, size_t argc, char **argv)
 {
 	otIp6Address a;
@@ -677,6 +867,19 @@ static int cmd_server(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief Kommando "mt set <name> <wert>": Einstellung ändern (dauerhaft erst mit "mt save").
+ *
+ * Namen: hb (ms), syncperiod (s), syncn (Anfragen), syncgap, syncpoll, fastpoll, ack (ms),
+ * txpower (dBm), pin (0 aus, 1 Generator, 2 Eingang). hb, syncperiod, txpower und pin wirken
+ * sofort, die übrigen beim nächsten Gebrauch. Der Wert wird nicht auf seinen Bereich geprüft.
+ *
+ * @param[in] sh Shell
+ * @param[in] argc Zahl der Argumente
+ * @param[in] argv argv[1] = Name, argv[2] = Zahl (dezimal, 0x.. oder oktal)
+ * @retval 0 übernommen
+ * @retval -EINVAL Name unbekannt
+ */
 static int cmd_set(const struct shell *sh, size_t argc, char **argv)
 {
 	long v = strtol(argv[2], NULL, 0);
@@ -715,6 +918,17 @@ static int cmd_set(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief Kommando "mt deny <eui64>|off": einen Nachbarn auf MAC-Ebene ignorieren.
+ *
+ * Damit lässt sich ein bestimmter Parent erzwingen. Wirkt sofort.
+ *
+ * @param[in] sh Shell
+ * @param[in] argc Zahl der Argumente
+ * @param[in] argv argv[1] = EUI-64 (16 Hex-Zeichen) oder "off"
+ * @retval 0 übernommen
+ * @retval -EINVAL Eingabe ungültig
+ */
 static int cmd_deny(const struct shell *sh, size_t argc, char **argv)
 {
 	if (!strcmp(argv[1], "off")) {
@@ -731,6 +945,17 @@ static int cmd_deny(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief Kommando "mt gen <min_ms> <max_ms>": Abstand der Flanken des Generators setzen.
+ *
+ * Läuft nur, wenn der Pin Ausgang ist ("mt set pin 1"); "mt gen 0 0" schaltet ab.
+ *
+ * @param[in] sh Shell
+ * @param[in] argc Zahl der Argumente
+ * @param[in] argv argv[1] = kleinster, argv[2] = größter Abstand in ms; ein zu kleiner größter
+ *     wird auf den kleinsten angehoben
+ * @return 0
+ */
 static int cmd_gen(const struct shell *sh, size_t argc, char **argv)
 {
 	cfg.gen_min_ms = strtol(argv[1], NULL, 0);
@@ -742,6 +967,14 @@ static int cmd_gen(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief Kommando "mt save": alle Einstellungen im Flash ablegen; gilt nach dem nächsten Start.
+ *
+ * @param[in] sh Shell
+ * @param[in] argc Zahl der Argumente
+ * @param[in] argv unbenutzt
+ * @return 0 oder negativer Fehlercode der Settings
+ */
 static int cmd_save(const struct shell *sh, size_t argc, char **argv)
 {
 	int r = settings_save_one("mt/cfg", &cfg, sizeof(cfg));
@@ -750,6 +983,14 @@ static int cmd_save(const struct shell *sh, size_t argc, char **argv)
 	return r;
 }
 
+/**
+ * @brief Kommando "mt sync": Zeitabgleich-Serie sofort starten; ohne Wirkung, wenn eine läuft.
+ *
+ * @param[in] sh Shell
+ * @param[in] argc Zahl der Argumente
+ * @param[in] argv unbenutzt
+ * @return 0
+ */
 static int cmd_sync(const struct shell *sh, size_t argc, char **argv)
 {
 	if (!sync_active) {
@@ -758,12 +999,28 @@ static int cmd_sync(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief Kommando "mt ev": ein Ereignis (Quelle 3) mit der aktuellen Zeit auslösen.
+ *
+ * @param[in] sh Shell
+ * @param[in] argc Zahl der Argumente
+ * @param[in] argv unbenutzt
+ * @return 0
+ */
 static int cmd_ev(const struct shell *sh, size_t argc, char **argv)
 {
 	ev_push(now_us(), 3, 0, ++trig_cnt);
 	return 0;
 }
 
+/**
+ * @brief Kommando "mt stat": Zustand, Einstellungen und Zähler ausgeben.
+ *
+ * @param[in] sh Shell
+ * @param[in] argc Zahl der Argumente
+ * @param[in] argv unbenutzt
+ * @return 0
+ */
 static int cmd_stat(const struct shell *sh, size_t argc, char **argv)
 {
 	char s[OT_IP6_ADDRESS_STRING_SIZE] = "-";
@@ -791,6 +1048,14 @@ static int cmd_stat(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/**
+ * @brief Kommando "mt reboot": Kaltstart; kehrt nicht zurück.
+ *
+ * @param[in] sh Shell
+ * @param[in] argc Zahl der Argumente
+ * @param[in] argv unbenutzt
+ * @return 0 (wird nicht erreicht)
+ */
 static int cmd_reboot(const struct shell *sh, size_t argc, char **argv)
 {
 	sys_reboot(SYS_REBOOT_COLD);
@@ -812,6 +1077,13 @@ SHELL_STATIC_SUBCMD_SET_CREATE(mt_cmds,
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(mt, &mt_cmds, "Mesh-Test", NULL);
 
+/**
+ * @brief Einstellungen laden, UDP öffnen, Thread starten, Trigger-Pin und Arbeitsaufträge anstoßen.
+ *
+ * Danach arbeitet alles in der System-Workqueue, im OT-Thread und in Interrupts.
+ *
+ * @return 0
+ */
 int main(void)
 {
 	otSockAddr sa;
@@ -823,7 +1095,7 @@ int main(void)
 	ot = openthread_get_default_instance();
 	openthread_mutex_lock();
 	memset(&sa, 0, sizeof(sa));
-	sa.mPort = 5700;
+	sa.mPort = 5700; /* eigener Quellport, für beide Dienste */
 	otUdpOpen(ot, &sock, udp_rx, NULL);
 	otUdpBind(ot, &sock, &sa, OT_NETIF_THREAD);
 	/*

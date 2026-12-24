@@ -14,6 +14,13 @@
 
 LOG_MODULE_REGISTER(acqtest, LOG_LEVEL_INF);
 
+/**
+ * @brief Kette einrichten und bereit melden; danach läuft alles über die Shell.
+ *
+ * Ein Fehler von chain_init() wird nur gemeldet, die Shell bleibt erreichbar.
+ *
+ * @return immer 0
+ */
 int main(void)
 {
 	int rc = chain_init();

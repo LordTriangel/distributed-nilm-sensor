@@ -4,6 +4,10 @@
  * Aufruf nimmt die Sperre, net bekommt Kopien und hält nie eine Position im
  * Flash über einen Funkaustausch hinweg.
  *
+ * Ohne eigenen Thread: rec schreibt (store_*_put()), net liest und quittiert
+ * (store_*_peek(), store_ack()), pwr und Shell sichern vor
+ * Abschalten oder Neustart.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -14,24 +18,27 @@
 
 #include "proto/nilm_proto.h"
 
+/** Datenart = Ring: ev_log, rms_log, raw_log. */
 enum store_kind { STORE_EV = 0, STORE_RMS, STORE_RAW, STORE_KINDS };
 
+/** Beschreibung eines Rohdatenfensters ohne die Abtastwerte. */
 struct store_raw_info {
-	uint32_t raw_id;
-	uint32_t boot_id;
-	uint64_t t_first_us;
-	float lsb_na;
-	uint16_t n_samples;
-	uint8_t ch;
+	uint32_t raw_id;     /**< Nummer des Fensters, ab 1 */
+	uint32_t boot_id;    /**< Start, aus dem das Fenster stammt */
+	uint64_t t_first_us; /**< Zeit des ersten Abtastwerts, Einheitenzeit in us */
+	float lsb_na;        /**< nA primär je LSB einschließlich Kalibrierung */
+	uint16_t n_samples;  /**< Länge in Abtastwerten */
+	uint8_t ch;          /**< Kanal 0 bis 7 */
 };
 
+/** Zähler je Ring, seit dem Start außer next und ack. */
 struct store_stats {
-	uint32_t next[STORE_KINDS];   /* nächste zu vergebende Nummer */
-	uint32_t ack[STORE_KINDS];
-	uint32_t lost[STORE_KINDS];   /* unquittiert überschrieben oder unlesbar */
-	uint8_t fill_pct[STORE_KINDS];
-	uint32_t write_errors;
-	uint32_t formats;
+	uint32_t next[STORE_KINDS];    /**< nächste zu vergebende Nummer */
+	uint32_t ack[STORE_KINDS];     /**< letzte quittierte Nummer */
+	uint32_t lost[STORE_KINDS];    /**< unquittiert überschrieben oder unlesbar */
+	uint8_t fill_pct[STORE_KINDS]; /**< Anteil unquittierter Sektoren in % */
+	uint32_t write_errors;         /**< fehlgeschlagene Schreib- und Löschvorgänge */
+	uint32_t formats;              /**< unlesbare und neu angelegte Ringe */
 };
 
 /**

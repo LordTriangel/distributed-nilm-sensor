@@ -3,6 +3,9 @@
  * Zeitabgleich (Softwareplan 4.8, 7, 8). Ein Thread, immer nur ein offener
  * Austausch.
  *
+ * net_start() ruft main; net_kick() rec, sobald neue Daten im Flash
+ * liegen; net_send_now() ui, pwr und Shell; net_radio() nur pwr.
+ *
  * SPDX-License-Identifier: MIT
  */
 
@@ -12,18 +15,25 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/** Zustand des Funks: aus, GETRENNT, ANMELDEN (Hello), erster Zeitabgleich, BETRIEB. */
 enum net_state { NET_ST_OFF = 0, NET_ST_DETACHED, NET_ST_HELLO, NET_ST_TIME, NET_ST_RUN };
 
+/** Zustand und Zähler für Shell, Anzeige und Statusmeldung. Zähler laufen seit dem Start. */
 struct net_info {
-	enum net_state state;
-	uint16_t rloc16, parent_rloc16;
-	int8_t rssi_dbm;             /* 127 = unbekannt */
+	enum net_state state;           /**< aktueller Zustand */
+	uint16_t rloc16, parent_rloc16; /**< Kurzadressen im Mesh, 0xFFFE = keine */
+	int8_t rssi_dbm;                /**< 127 = unbekannt */
+	/**
+	 * Austausche: quittiert, ohne Antwort, mit Fehlercode beantwortet, nach drei Ablehnungen
+	 * verworfen, gar nicht gesendet; detaches: Abrisse der Verbindung zum Netz
+	 */
 	uint32_t tx_ok, tx_timeout, tx_rejected, tx_dropped, tx_errors, detaches;
-	uint32_t mac_retry, cca_fail;
-	uint64_t last_ack_us;        /* 0 = nie */
-	uint64_t last_sync_us;
-	uint32_t sync_sent, sync_answered;
-	uint64_t utc_ns;             /* Pi-Uhr laut letztem Zeitabgleich, nur zur Anzeige; 0 = unbekannt */
+	uint32_t mac_retry, cca_fail; /**< Funkebene: Wiederholungen, "Kanal belegt" */
+	uint64_t last_ack_us;         /**< 0 = nie */
+	uint64_t last_sync_us;        /**< Empfang der letzten Antwort des Zeitabgleichs, 0 = nie */
+	uint32_t sync_sent, sync_answered; /**< Anfragen des Zeitabgleichs und ihre Antworten */
+	/** Pi-Uhr laut letztem Zeitabgleich, nur zur Anzeige; 0 = unbekannt */
+	uint64_t utc_ns;
 };
 
 #if defined(CONFIG_NILM_NET)

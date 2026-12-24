@@ -42,11 +42,24 @@ uint8_t pwr_soc_pct(uint16_t mv, bool vbus)
 	return 0;
 }
 
-uint8_t pwr_status_flags(const struct pwr_in *in)
+uint16_t pwr_vbat_smooth(uint32_t *acc, uint16_t mv, bool restart)
+{
+	if (mv == 0u) {
+		*acc = 0;
+	} else if (*acc == 0u || restart) {
+		*acc = (uint32_t)mv * PWR_VBAT_SMOOTH;
+	} else {
+		/* mit dem vierfachen Mittelwert geht beim Teilen kaum etwas verloren */
+		*acc += (uint32_t)mv - *acc / PWR_VBAT_SMOOTH;
+	}
+	return (uint16_t)(*acc / PWR_VBAT_SMOOTH);
+}
+
+uint8_t pwr_status_flags(enum pwr_state st, const struct pwr_in *in)
 {
 	uint8_t f = in->vbus ? NILM_PWR_USB : 0u;
 
-	if (in->analog == PWR_ANALOG_OFF) {
+	if (in->analog == PWR_ANALOG_OFF && st != PWR_ST_BATT_LOW && st != PWR_ST_STORAGE) {
 		f |= in->analog_was_ok ? NILM_PWR_ANALOG_LOST : NILM_PWR_ANALOG_NEVER;
 		if (in->vbat_mv != 0u && in->vbat_mv < PWR_LTC_CUTOFF_MV) {
 			f |= NILM_PWR_UVLO_SUSPECT;
@@ -57,6 +70,11 @@ uint8_t pwr_status_flags(const struct pwr_in *in)
 
 enum pwr_state pwr_next_state(enum pwr_state cur, const struct pwr_in *in)
 {
+	/*
+	 * Hysterese: hinein unter 3050 mV, heraus erst über 3300 mV. Ohne Last erholt sich die
+	 * Spannung, sonst schaltete die Einheit ständig um. Das + 1 lässt 3300 mV selbst noch als
+	 * leer gelten. Eine fehlende Messung (0) schaltet nicht ab, beendet AKKU_LEER aber auch nicht.
+	 */
 	bool low = in->vbat_mv != 0u && !in->vbus &&
 		   in->vbat_mv < (cur == PWR_ST_BATT_LOW ? PWR_BATT_OK_MV + 1u : PWR_BATT_LOW_MV);
 
@@ -67,6 +85,9 @@ enum pwr_state pwr_next_state(enum pwr_state cur, const struct pwr_in *in)
 		return PWR_ST_BATT_LOW;
 	}
 	if (cur == PWR_ST_BATT_LOW) {
+		if (in->vbat_mv == 0u && !in->vbus) {
+			return cur; /* ohne Messwert ist nicht belegt, dass der Akku wieder voll ist */
+		}
 		return PWR_ST_ANALOG_OFF; /* der nächste Startversuch entscheidet */
 	}
 	switch (in->analog) {

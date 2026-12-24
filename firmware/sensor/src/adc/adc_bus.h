@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/** Zugriffe des Moduls adc auf die Hardware; Aufrufer ist der Thread, der adc_*() aufruft. */
 struct adc_bus {
 	/**
 	 * @brief Einen Rahmen senden und empfangen, CS für die Dauer aktiv.

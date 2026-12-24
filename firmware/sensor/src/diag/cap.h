@@ -1,5 +1,6 @@
 /*
  * Labor-Build: Rohdaten-Mitschnitt aus den Blöcken von acq (Softwareplan 4.11).
+ * Gefüllt wird im det-Thread, gestartet und ausgegeben über die Shell.
  *
  * SPDX-License-Identifier: MIT
  */
