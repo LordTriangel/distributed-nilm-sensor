@@ -62,7 +62,7 @@ In der Cloud gebaut und getestet, **nichts davon lief bisher auf der Hardware od
 | AP7 Referenzdetektor `tools/detector/` mit künstlichen Lasten | ✅ | `tools/detector/tests/`; mit echten Mitschnitten noch nicht geprüft |
 | `det` in C | 🔶 | `test_c_vs_ref.py`: gleiche Events wie die Referenz bei 4000 und 3906,25 SPS |
 | `store` Flash-Ringe, `cfg` Konfiguration | 🔶 | ztest `store` (auch Stromausfall beim Schreiben), `cfg` |
-| `net`, `tsync` (Thread-SED, CoAP, Zeitabgleich) | 🔶 | Paketbildung und Ablauf in ztest `logic`; Funkbetrieb nicht erprobt |
+| `net`, `tsync` (Thread-SED, CoAP, Zeitabgleich) | 🔶 | Paketbildung und Sendeplanung in ztest `logic`, Ablauf in `net.c` gegen nachgebildetes OpenThread in ztest `net` (24.12.2026, 17 Tests); Funkbetrieb nicht erprobt |
 | `pwr`, `diag`, `ui` | 🔶 | ztest `logic`; Akkuschwellen und Ladezustand sind Schätzwerte |
 | Festlegungen aus `proto/FORMAT.md` vollständig umgesetzt, Fehler aus dem Abgleich behoben, Kommentare im ganzen Repo | 🔶 | 24.12.: Zweig `claude/project-thread-xw9zc1`, Zuordnung zu Code und Tests in `proto/FORMAT.md` 10; ztest 158/158, `pi` 186, `tools` 69 Tests grün; `sensor` (Feld 300 476 B FLASH / 165 960 B RAM, Labor 406 216 B / 490 408 B = 93,7 %), `bringup` (8,192 und 4,096 MHz), `acqtest`, `meshtest` mit NCS v3.4.2 gebaut; nicht auf Hardware oder Pi gelaufen |
 | `nilm-proc` 6.5, Export, Überwachung, Sicherung | 🔶 | `pi/tests/test_prep.py` |

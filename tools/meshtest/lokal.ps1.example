@@ -1,0 +1,4 @@
+# Angaben zum eigenen Messaufbau für phase.ps1 und rejoin.ps1.
+# Als lokal.ps1 in denselben Ordner kopieren und ausfüllen; lokal.ps1 steht in .gitignore.
+$LokalPi = '<benutzer>@<adresse>'
+$LokalPiExtAddr = '<16 Hexziffern>' # auf dem Pi: sudo ot-ctl extaddr

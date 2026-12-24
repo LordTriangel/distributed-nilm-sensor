@@ -7,6 +7,9 @@ twister-out*/
 secrets.conf
 *.secret
 
+# Angaben zum eigenen Messaufbau (Vorlage: tools/meshtest/lokal.ps1.example)
+tools/meshtest/lokal.ps1
+
 # Python
 __pycache__/
 *.py[cod]

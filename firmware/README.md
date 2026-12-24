@@ -125,7 +125,7 @@ Jede Funktion hat einen Kopf im Doxygen-Format. VS Code, Antigravity und CLion z
 west twister -p native_sim -T distributed-nilm-sensor/firmware
 ```
 
-Im Linux-Container ohne 32-bit-Multilib `-p native_sim/native/64`. Enthalten: `sensor/tests/adc` (ads131m08-Bibliothek, Modul `adc` gegen einen simulierten ADS131M08, Raster für 8,192 MHz und 2,000 MHz, Mitschnittformat), `sensor/tests/proto`, `sensor/tests/{cfg,store,logic,det}`, `bringup/tests/ads_ll`, `acqtest/tests/anchor_stats`.
+Im Linux-Container ohne 32-bit-Multilib `-p native_sim/native/64`. Enthalten: `sensor/tests/adc` (ads131m08-Bibliothek, Modul `adc` gegen einen simulierten ADS131M08, Raster für 8,192 MHz und 2,000 MHz, Mitschnittformat), `sensor/tests/proto`, `sensor/tests/{cfg,store,logic,det}`, `sensor/tests/net` (Ablauf in `net.c` mit nachgebildetem OpenThread und Pi; braucht die OpenThread-Header aus dem NCS), `bringup/tests/ads_ll`, `acqtest/tests/anchor_stats`.
 
 Die Toolchain v3.4.2 bringt kein OpenOCD mit. Getestet am 13.11.2026: xPack OpenOCD 0.12.0-7 (github.com/xpack-dev-tools/openocd-xpack, entpackt nach `C:\nordic\openocd`) flasht das XIAO über CMSIS-DAP. Beim ersten Mal war der Chip gesperrt (AP lock); OpenOCD hat ihn automatisch gelöscht und entsperrt, die Seeed-Demo ist damit weg.
 
