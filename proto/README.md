@@ -1,20 +1,30 @@
-# Protokoll
+# Protokoll zwischen Sensoreinheit und Pi
 
-Pakete Sensoreinheit → Pi (E11: festes Binärformat mit Versionsbyte für Messdaten, CBOR nur für die Konfiguration) und Testvektoren. Die genaue Beschreibung Byte für Byte steht in [`FORMAT.md`](FORMAT.md).
+Die Einheit sendet Ereignisse, Effektivwerte, Rohdaten und Status in einem festen Binärformat mit Versionsbyte, der Pi quittiert jedes Paket. Nur die Konfiguration (Pi → Einheit) ist in CBOR kodiert. Byte für Byte beschrieben ist alles in [FORMAT.md](FORMAT.md).
 
 | Inhalt | Ort |
 |---|---|
-| Format, Prüfregeln, Festlegungen | `FORMAT.md` |
-| Testvektoren (`<name>.hex` + `<name>.json`) | `vectors/` |
-| Erzeuger der Vektoren (unabhängig von beiden Codecs) | `vectors/gen_vectors.py` |
-| C-Codec der Einheit | `firmware/sensor/include/proto/nilm_proto.h`, `firmware/sensor/src/net/nilm_proto*.c` |
-| Python-Codec des Pi | `pi/nilm/proto.py` |
+| Format, Prüfregeln, Festlegungen | [`FORMAT.md`](FORMAT.md) |
+| Testvektoren: Beispielpakete (`<name>.hex`) mit erwartetem Inhalt (`<name>.json`) | `vectors/` |
+| Erzeuger der Vektoren, unabhängig von beiden Codecs | `vectors/gen_vectors.py` |
+| Codec der Einheit (C) | `firmware/sensor/include/proto/nilm_proto.h`, `firmware/sensor/src/net/nilm_proto*.c` |
+| Codec des Pi (Python) | `pi/nilm/proto.py` |
 
-Die C-Tests (`firmware/sensor/tests/proto`) und die Python-Tests (`pi/tests/test_proto.py`) lesen dieselben Vektordateien. Eine Formatänderung heißt: `FORMAT.md`, `gen_vectors.py`, beide Codecs und die Vektoren in einem Commit ändern (AGENTS.md §3).
+## Format ändern
+
+Die C-Tests (`firmware/sensor/tests/proto`) und die Python-Tests (`pi/tests/test_proto.py`) lesen dieselben Vektoren, damit beide Seiten nicht auseinanderlaufen. Deshalb gehören in **einen** Commit: `FORMAT.md`, `gen_vectors.py`, beide Codecs und die neu erzeugten Vektoren.
+
+Aus dem Hauptordner des Repositorys:
 
 ```
-python3 proto/vectors/gen_vectors.py --check                   # Vektoren aktuell?
-cd pi && pytest tests/test_proto.py                             # Python
-make -C firmware/sensor/tests/proto -f Makefile.host           # C mit gcc, ohne Zephyr
-west build -b native_sim/native/64 distributed-nilm-sensor/firmware/sensor/tests/proto -t run   # ztest
+python3 proto/vectors/gen_vectors.py                   # Vektoren neu schreiben
+python3 proto/vectors/gen_vectors.py --check           # nur prüfen, ob sie aktuell sind
+(cd pi && pytest tests/test_proto.py)                  # Python-Codec
+make -C firmware/sensor/tests/proto -f Makefile.host   # C-Codec mit gcc, ohne Zephyr
+```
+
+Den C-Codec mit Zephyr testen, aus dem Workspace-Ordner darüber:
+
+```
+west build -b native_sim/native/64 distributed-nilm-sensor/firmware/sensor/tests/proto -t run
 ```
