@@ -1,3 +1,5 @@
+# Dauerdienst: nimmt Events, Dauerreihe, Rohdaten und Status an (ingest.py). Startet nach einem Fehler nach
+# 2 s neu; die Einheiten wiederholen unquittierte Daten, ein kurzer Ausfall kostet deshalb nichts.
 [Unit]
 Description=NILM: Messdaten der Sensoreinheiten annehmen (CoAP, UDP 5683)
 After=otbr-agent.service network-online.target

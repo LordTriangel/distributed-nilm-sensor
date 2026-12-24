@@ -13,11 +13,14 @@ from conftest import LOOPBACK, vector_bytes
 from nilm import db, proto
 from nilm.timed import TimeServer, kernel_clock_synchronised
 
-FAKE_T3 = 42
+FAKE_T3 = 42  # auffälliger Wert: so ist erkennbar, welche Zeit aus der eingesetzten Uhr stammt
 
 
 class Running:
+    """Laufender ``TimeServer`` in einem Thread mit passendem UDP-Client."""
+
     def __init__(self, db_path: Path, synced: bool) -> None:
+        """Startet den Server auf einem freien Port; ``synced`` ist zur Laufzeit umschaltbar."""
         self.synced = synced
         self.srv = TimeServer(db_path, host=LOOPBACK, port=0, sync_check=lambda: self.synced,
                               clock=lambda: FAKE_T3)
@@ -29,6 +32,7 @@ class Running:
         self.addr = (LOOPBACK, self.srv.port)
 
     def ask(self, req: proto.SyncRequest) -> proto.SyncResponse | None:
+        """Schickt eine Anfrage; None beim Nachtrag oder wenn 1 s lang keine Antwort kommt."""
         self.client.sendto(proto.encode_sync_request(req), self.addr)
         if req.type != proto.SYNC_REQ:
             return None
@@ -38,6 +42,7 @@ class Running:
             return None
 
     def stop(self) -> None:
+        """Beendet Client und Server; danach sind alle Austausche geschrieben."""
         self.client.close()
         self.srv.shutdown()
         self.thread.join(5)
@@ -45,6 +50,7 @@ class Running:
 
 @pytest.fixture
 def server(db_path: Path) -> Iterator[Running]:
+    """Server mit synchroner Uhr, am Ende des Tests beendet."""
     r = Running(db_path, synced=True)
     yield r
     r.stop()
@@ -52,10 +58,12 @@ def server(db_path: Path) -> Iterator[Running]:
 
 def req(seq: int, prev_seq: int = proto.SEQ_NONE, t1: int = 0, prev_t4: int = 0,
         typ: int = proto.SYNC_REQ) -> proto.SyncRequest:
+    """Anfrage der Einheit 4 mit kurzen Vorgaben."""
     return proto.SyncRequest(typ, 4, 0xABCD0001, seq, prev_seq, t1, prev_t4)
 
 
 def test_answer_uses_kernel_receive_time_and_writes_afterwards(server: Running, db_path: Path) -> None:
+    """t2 kommt aus dem Kernel, t4 wird mit Folgepaket und Nachtrag ergänzt."""
     before = time.time_ns()
     rsp = server.ask(req(0, t1=1_000))
     assert rsp is not None
@@ -73,6 +81,7 @@ def test_answer_uses_kernel_receive_time_and_writes_afterwards(server: Running, 
 
 
 def test_no_answer_while_clock_unsynchronised(db_path: Path) -> None:
+    """Ohne synchrone Uhr keine Antwort und keine Zeile, danach ohne Neustart wieder beides."""
     r = Running(db_path, synced=False)
     try:
         assert r.ask(req(0, t1=5)) is None
@@ -86,6 +95,7 @@ def test_no_answer_while_clock_unsynchronised(db_path: Path) -> None:
 
 
 def test_invalid_and_old_version_ignored(server: Running) -> None:
+    """Pakete der Version 1 bleiben unbeantwortet und werden gezählt."""
     server.client.sendto(vector_bytes("sync_req_err_v1"), server.addr)
     with pytest.raises(TimeoutError):
         server.client.recv(64)
@@ -93,4 +103,5 @@ def test_invalid_and_old_version_ignored(server: Running) -> None:
 
 
 def test_kernel_clock_check_runs() -> None:
+    """Der Aufruf von adjtimex stürzt nicht ab; das Ergebnis hängt vom Rechner ab."""
     assert isinstance(kernel_clock_synchronised(), bool)

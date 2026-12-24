@@ -10,7 +10,7 @@ import pytest
 from nilm import cli, db, export, monitor, prep
 
 S = prep.S
-T0 = 1_798_200_000 * S
+T0 = 1_798_200_000 * S  # UTC beim Start der Einheit, ns
 UNIT = 7
 
 
@@ -18,16 +18,22 @@ class World:
     """Einheit mit einer Epoche, deren Uhr genau stimmt (UTC = T0 + t)."""
 
     def __init__(self, path: Path) -> None:
+        """Legt Datenbank und erste Epoche an."""
         self.con = db.connect(path)
         self.seq = 0
         self.boot = self.new_boot(1, T0)
 
     def new_boot(self, boot_id: int, t: int, unit: int = UNIT) -> int:
+        """Neue Epoche ab ``t`` (ns UTC), liefert ``boot_pk``."""
         with db.write_tx(self.con):
             return db.ensure_boot(self.con, unit, boot_id, t)
 
     def event(self, t_s: float, kind: int, pre: int, post: int, *, ch: int = 0, flags: int = 0, det: int = 1,
               dur: int = 20, boot: int | None = None) -> int:
+        """Fügt ein fertig umgerechnetes Event ein und liefert dessen id.
+
+        ``t_s`` in s seit ``T0``, ``kind`` 1 steigend/2 fallend, ``pre`` und ``post`` in mA, ``dur`` in ms.
+        """
         self.seq += 1
         t = round(t_s * S)
         with db.write_tx(self.con):
@@ -40,7 +46,10 @@ class World:
         return int(cur.lastrowid or 0)
 
     def rms(self, seconds: range, ma: dict[int, int] | int, boot: int | None = None) -> None:
-        """c0 je Sekunde; t = Ende des Intervalls."""
+        """c0 je Sekunde; t = Ende des Intervalls.
+
+        ``ma`` ist ein fester Wert oder ein dict {Sekunde: mA}; fehlende Sekunden sind 0 mA.
+        """
         with db.write_tx(self.con):
             self.con.executemany(
                 "INSERT INTO rms_1s (boot_pk, t_us, t_utc_ns, c0) VALUES (?, ?, ?, ?)",
@@ -48,6 +57,7 @@ class World:
                  for t in seconds])
 
     def status(self, t_s: float, **f: int) -> None:
+        """Fügt eine Statusmeldung bei ``t_s`` ein; ``f`` überschreibt oder ergänzt Spalten."""
         self.seq += 1
         cols = {"boot_pk": self.boot, "seq": self.seq, "received_utc_ns": T0 + round(t_s * S), "state": 2, **f}
         with db.write_tx(self.con):
@@ -55,6 +65,7 @@ class World:
                              tuple(cols.values()))
 
     def cycles(self) -> list[tuple[object, ...]]:
+        """Alle Betriebszyklen als Tupel, zeitlich geordnet."""
         return [tuple(r) for r in self.con.execute(
             "SELECT on_event, off_event, delta_i_ma, charge_mas, note FROM load_cycles "
             "ORDER BY COALESCE(t_on_utc_ns, t_off_utc_ns)")]
@@ -62,6 +73,7 @@ class World:
 
 @pytest.fixture
 def w(db_path: Path) -> World:
+    """Frische ``World`` je Test."""
     return World(db_path)
 
 
@@ -69,10 +81,12 @@ def w(db_path: Path) -> World:
     (1, 5, 2000, 0, "ein"), (2, 2000, 5, 0, "aus"), (1, 800, 2000, 0, "aenderung"), (2, 2000, 800, 0, "aenderung"),
     (1, 810, 2000, 800, "ein"), (2, 2000, 790, 800, "aus")])
 def test_switching(kind: int, pre: int, post: int, idle: int, want: str) -> None:
+    """Ein, Aus und Laständerung, mit und ohne Ruhestrom des Kanals."""
     assert prep.switching(kind, pre, post, idle) == want
 
 
 def test_cycle_charge_and_plausibility(w: World) -> None:
+    """Ladung aus der Dauerreihe (2 A über 10 s) und Widerspruch zwischen Event und Reihe."""
     on, off = w.event(10.0, 1, 0, 2000), w.event(20.0, 2, 2000, 0)
     w.rms(range(1, 40), {t: 2000 for t in range(11, 21)})
     w.event(30.0, 1, 0, 3000)            # Dauerreihe zeigt 0 mA: unplausibel
@@ -83,6 +97,7 @@ def test_cycle_charge_and_plausibility(w: World) -> None:
 
 
 def test_unpaired_and_trigger_ignored(w: World) -> None:
+    """Unpaarige Events bekommen einen Hinweis, Flanken am Prüfeingang zählen nicht."""
     a = w.event(5, 2, 2000, 0)
     b = w.event(10, 1, 0, 2000)
     w.event(12, 1, 0, 2000, det=prep.DET_TRIGGER)
@@ -110,6 +125,7 @@ def test_incremental_equals_full_rebuild(w: World) -> None:
 
 
 def test_gaps_with_reason_and_in_cycle(w: World) -> None:
+    """Lücken tragen ihren Grund, markieren den Zyklus und verschwinden nach dem Nachsenden."""
     w.event(5, 1, 0, 1000)
     w.event(95, 2, 1000, 0)
     w.rms(range(1, 21), 1000)
@@ -130,12 +146,14 @@ def test_gaps_with_reason_and_in_cycle(w: World) -> None:
 
 
 def test_longer_rms_interval_is_no_gap(w: World) -> None:
+    """Ein eingestelltes Intervall von 10 s wird erkannt und nicht als Lücke gezählt."""
     w.rms(range(10, 600, 10), 100)
     prep.run(w.con, {UNIT: T0})
     assert w.con.execute("SELECT COUNT(*) FROM measurement_gaps").fetchone()[0] == 0
 
 
 def test_three_phase_group_and_channels_set(w: World, db_path: Path) -> None:
+    """Drei Phasen innerhalb von 100 ms werden eine Gruppe, auch bei nachträglicher Zuordnung."""
     ids = [w.event(10 + d, 1, 0, 4000, ch=c) for c, d in enumerate((0.0, 0.004, 0.009))]
     late = w.event(10.3, 1, 0, 4000, ch=0)
     prep.run(w.con, {UNIT: T0})
@@ -147,6 +165,7 @@ def test_three_phase_group_and_channels_set(w: World, db_path: Path) -> None:
 
 
 def test_channels_set_keeps_other_fields(w: World, db_path: Path) -> None:
+    """Eine neue Zuordnung übernimmt nicht genannte Angaben von der vorherigen."""
     base = ["channels", "set", str(UNIT), "0", "--db", str(db_path)]
     cli.main([*base, "--from", "2026-01-01", "--device", "Ofen", "--idle-ma", "40"])
     cli.main([*base, "--from", "2026-06-01", "--phase", "L2"])
@@ -155,6 +174,7 @@ def test_channels_set_keeps_other_fields(w: World, db_path: Path) -> None:
 
 
 def test_monitor_raises_and_clears(w: World) -> None:
+    """Warnungen beginnen und enden je einmal; der Überlauf eines Zählers wird richtig gerechnet."""
     kinds = lambda now: {a.kind for a in monitor.update(w.con, T0 + now * S)}  # noqa: E731
     w.status(10, soc_pct=60, vbat_mv=3900, cnt_crc=65530, fill_ev_pct=10)
     assert kinds(20) == set()
@@ -169,6 +189,7 @@ def test_monitor_raises_and_clears(w: World) -> None:
 
 
 def test_export_csv_and_parquet(w: World, tmp_path: Path, db_path: Path) -> None:
+    """Der Export enthält die Merkmale und exakte Zeiten, aber keine Flanken vom Prüfeingang."""
     e = w.event(10.5, 1, 100, 2100, flags=prep.F_CRC | prep.F_RAW)
     w.event(11, 1, 0, 1, det=prep.DET_TRIGGER)
     w.rms(range(1, 30), 7)
@@ -190,6 +211,7 @@ def test_export_csv_and_parquet(w: World, tmp_path: Path, db_path: Path) -> None
 
 
 def test_raw_show(w: World, db_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Zeitachse relativ zum Beginn des Events, Werte in mA."""
     e = w.event(10, 1, 0, 1000)
     w.con.execute("UPDATE events SET raw_id = 3 WHERE id = ?", (e,))
     data = b"".join(v.to_bytes(3, "little", signed=True) for v in (1000, -1000, 1000, -1000))
@@ -201,6 +223,7 @@ def test_raw_show(w: World, db_path: Path, capsys: pytest.CaptureFixture[str]) -
 
 
 def test_status_and_sync_report_run(w: World, db_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """``nilm status`` meldet den fehlenden Kontakt mit Rückgabewert 1, der Bericht läuft auch ohne Daten."""
     w.status(10, soc_pct=60)
     w.con.execute("UPDATE units SET last_seen_utc_ns = ?", (db.now_ns() - 3600 * S,))
     assert cli.main(["status", "--db", str(db_path)]) == 1       # lange kein Kontakt
@@ -209,6 +232,7 @@ def test_status_and_sync_report_run(w: World, db_path: Path, capsys: pytest.Capt
 
 
 def test_migration_from_version_1(tmp_path: Path) -> None:
+    """Eine Datenbank der Version 1 wird ohne Datenverlust angehoben, auch beim zweiten Öffnen."""
     p = tmp_path / "old.db"
     con = sqlite3.connect(p)
     con.executescript((Path(db.__file__).parent / "schema.sql").read_text(encoding="utf-8"))
@@ -223,6 +247,7 @@ def test_migration_from_version_1(tmp_path: Path) -> None:
 
 
 def test_backup_keeps_last(w: World, db_path: Path, tmp_path: Path) -> None:
+    """Alte Stände werden gelöscht, fremde Dateien bleiben, eine fehlende Quelle ist ein Fehler."""
     w.event(1, 1, 0, 1000)
     target = tmp_path / "b"
     target.mkdir()

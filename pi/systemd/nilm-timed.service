@@ -1,3 +1,5 @@
+# Dauerdienst: beantwortet den Zeitabgleich der Sensoreinheiten (timed.py). Startet nach chrony, denn ohne
+# synchrone Uhr antwortet er nicht.
 [Unit]
 Description=NILM: Zeitdienst für die Sensoreinheiten (UDP 5690)
 After=otbr-agent.service chrony.service network-online.target

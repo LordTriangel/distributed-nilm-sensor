@@ -1,3 +1,5 @@
+# Sichert nilm.db und raw.db (backup.py), gestartet von nilm-backup.timer. Läuft mit niedriger CPU- und
+# E/A-Priorität, damit die Annahme der Messdaten Vorrang hat.
 [Unit]
 Description=NILM: Datenbanken sichern
 

@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from importlib import resources
 from pathlib import Path
 
-BUSY_TIMEOUT_MS = 5000
+BUSY_TIMEOUT_MS = 5000  # so lange wartet ein Schreiber auf die Sperre eines anderen Dienstes
 
 # Datenart in ingest_state (Plan 6.3)
 KIND_EVENTS, KIND_RMS, KIND_RAW, KIND_STATUS = 1, 2, 3, 4
@@ -29,16 +29,31 @@ SCHEMA_VERSION = max(_MIGRATIONS_MAIN)
 
 
 def now_ns() -> int:
+    """Aktuelle UTC-Zeit in ns seit 1970 (``CLOCK_REALTIME``)."""
     return time.time_ns()
 
 
 def default_raw_path(db_path: str | Path) -> Path:
+    """Pfad von raw.db, wenn keiner angegeben ist: neben nilm.db."""
     return Path(db_path).with_name("raw.db")
 
 
 def connect(db_path: str | Path, raw_path: str | Path | None = None, *,
             check_same_thread: bool = True) -> sqlite3.Connection:
-    """Öffnet nilm.db und hängt raw.db als Schema ``raw`` an; legt fehlende Schemata an."""
+    """Öffnet nilm.db und hängt raw.db als Schema ``raw`` an; legt fehlende Schemata an.
+
+    Args:
+        db_path: Pfad von nilm.db.
+        raw_path: Pfad von raw.db; ohne Angabe neben nilm.db.
+        check_same_thread: False, wenn die Verbindung in einem anderen Thread benutzt wird als
+            dem, der sie öffnet (``nilm-ingest``); der Aufrufer sorgt dann für die Reihenfolge.
+
+    Returns:
+        Verbindung mit ``sqlite3.Row`` als Zeilentyp und ohne automatische Transaktionen.
+
+    Raises:
+        RuntimeError: Die Datei stammt von einer neueren Programmversion.
+    """
     raw_path = Path(raw_path or default_raw_path(db_path))
     _migrate(Path(db_path), _MIGRATIONS_MAIN)
     _migrate(raw_path, _MIGRATIONS_RAW)
@@ -49,6 +64,8 @@ def connect(db_path: str | Path, raw_path: str | Path | None = None, *,
 
 
 def _open(path: str | Path, check_same_thread: bool = True) -> sqlite3.Connection:
+    """Öffnet eine Datenbankdatei mit den gemeinsamen Einstellungen (siehe Modulkopf)."""
+    # isolation_level=None: Python öffnet von sich aus keine Transaktion, das macht nur write_tx.
     con = sqlite3.connect(str(path), isolation_level=None, check_same_thread=check_same_thread)
     con.row_factory = sqlite3.Row
     con.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
@@ -59,6 +76,15 @@ def _open(path: str | Path, check_same_thread: bool = True) -> sqlite3.Connectio
 
 
 def _migrate(path: Path, migrations: dict[int, str]) -> None:
+    """Bringt eine Datei auf den neuesten Schemastand, alle fehlenden Versionen in einer Transaktion.
+
+    Args:
+        path: Datenbankdatei; eine fehlende Datei wird angelegt (Version 0).
+        migrations: {Zielversion: SQL-Datei im Paket}, lückenlos ab 1.
+
+    Raises:
+        RuntimeError: Der Stand der Datei (``PRAGMA user_version``) ist neuer als das Programm.
+    """
     target = max(migrations)
     con = _open(path)
     try:
@@ -81,7 +107,12 @@ def _migrate(path: Path, migrations: dict[int, str]) -> None:
 
 
 def _statements(script: str) -> Iterator[str]:
-    """Einzelne Anweisungen; executescript() würde die offene Transaktion vorher abschließen."""
+    """Einzelne Anweisungen; executescript() würde die offene Transaktion vorher abschließen.
+
+    Args:
+        script: Inhalt einer SQL-Datei. Geprüft wird zeilenweise, eine Anweisung muss deshalb am
+            Zeilenende abgeschlossen sein; Kommentare mit ``--`` stören nicht.
+    """
     buf = ""
     for line in script.splitlines(keepends=True):
         buf += line
@@ -92,7 +123,17 @@ def _statements(script: str) -> Iterator[str]:
 
 @contextmanager
 def write_tx(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    """Kurze Schreibtransaktion; bei Fehler zurückrollen."""
+    """Kurze Schreibtransaktion; bei Fehler zurückrollen.
+
+    Args:
+        con: Verbindung aus ``connect``; darf keine offene Transaktion haben.
+
+    Raises:
+        sqlite3.OperationalError: Ein anderer Schreiber hielt die Sperre länger als
+            ``BUSY_TIMEOUT_MS``.
+    """
+    # IMMEDIATE holt die Schreibsperre sofort. Mit einem einfachen BEGIN könnte erst das erste Schreiben nach
+    # einem Lesen scheitern, und darauf wirkt busy_timeout nicht.
     con.execute("BEGIN IMMEDIATE")
     try:
         yield con
@@ -107,6 +148,16 @@ def ensure_boot(con: sqlite3.Connection, unit_id: int, boot_id: int, t_ns: int,
     """boot_pk der Epoche; Einheit und Epoche werden bei Bedarf angelegt (hello_seen = 0).
 
     Muss innerhalb einer Schreibtransaktion laufen.
+
+    Args:
+        con: Verbindung mit offener Schreibtransaktion.
+        unit_id: Kennung der Einheit.
+        boot_id: Zeitepoche der Einheit (Zufallszahl je Start).
+        t_ns: Empfangszeit in ns UTC; wird als letzter Kontakt der Einheit eingetragen.
+        addr: Quelladresse; None lässt die gespeicherte Adresse stehen.
+
+    Returns:
+        Primärschlüssel ``boots.boot_pk``.
     """
     con.execute(
         "INSERT INTO units (unit_id, first_seen_utc_ns, last_seen_utc_ns, last_addr) VALUES (?, ?, ?, ?) "

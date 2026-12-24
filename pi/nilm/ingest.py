@@ -37,25 +37,57 @@ T = TypeVar("T")
 
 # [Festlegung] Ack-Flags: Bit 0, wenn von der Einheit seit STATUS_STALE_NS kein Status kam;
 # Bit 1, wenn seit SYNC_STALE_NS kein Zeitabgleich ankam (Plan 7.2 lässt die Bedingung offen).
+# 25 min = 2,5 Statusintervalle (FORMAT.md 2), beide Werte in ns.
 STATUS_STALE_NS = 25 * 60 * 10**9
 SYNC_STALE_NS = 15 * 60 * 10**9
 
 
 def fw_version_text(fw_ver: int) -> str:
-    """fw_ver u32 = Haupt.Neben.Patch.Build je ein Byte (FORMAT.md 6)."""
+    """fw_ver u32 = Haupt.Neben.Patch.Build je ein Byte (FORMAT.md 6).
+
+    Args:
+        fw_ver: Firmwareversion aus dem Status, z. B. 0x00010200.
+
+    Returns:
+        Text wie ``"0.1.2"``; ein Build ungleich 0 wird mit ``+`` angehängt.
+    """
     major, minor, patch, build = (fw_ver >> 24) & 0xFF, (fw_ver >> 16) & 0xFF, (fw_ver >> 8) & 0xFF, fw_ver & 0xFF
     return f"{major}.{minor}.{patch}" + (f"+{build}" if build else "")
 
 
 class Ingest:
-    """Verarbeitet eine Nutzlast vollständig (prüfen, schreiben) und liefert die Antwort."""
+    """Verarbeitet eine Nutzlast vollständig (prüfen, schreiben) und liefert die Antwort.
+
+    Die Methoden ``events``, ``rms``, ``raw`` und ``status`` folgen demselben Ablauf: dekodieren,
+    Epoche bestimmen, schreiben, Lücken zählen, Quittung bilden. Sie laufen im Datenbank-Thread des
+    ``Server`` und kehren erst nach dem Commit zurück.
+    """
 
     def __init__(self, con: sqlite3.Connection, clock: Callable[[], int] = db.now_ns) -> None:
+        """Übernimmt Verbindung und Uhr.
+
+        Args:
+            con: Verbindung aus ``db.connect``.
+            clock: liefert die Empfangszeit in ns UTC; austauschbar für Tests.
+        """
         self.con = con
         self.clock = clock
 
     # ------------------------------------------------------------ POST e
     def events(self, payload: bytes, addr: str | None = None) -> Ack:
+        """``POST e``: schreibt ein Events-Paket in ``events`` (FORMAT.md 3).
+
+        Args:
+            payload: CoAP-Nutzlast.
+            addr: Quelladresse der Einheit.
+
+        Returns:
+            Quittung mit der Nummer des letzten Events im Paket, auch bei einer Wiederholung.
+
+        Raises:
+            ProtoError: Nutzlast verletzt das Format; es wurde nichts geschrieben.
+            sqlite3.OperationalError: Datenbank gesperrt oder voll; es wurde nichts geschrieben.
+        """
         m = proto.decode_events(payload)
         t = self.clock()
         with db.write_tx(self.con):
@@ -72,8 +104,23 @@ class Ingest:
 
     # ------------------------------------------------------------ POST r
     def rms(self, payload: bytes, addr: str | None = None) -> Ack:
+        """``POST r``: schreibt ein Paket der Dauerreihe in ``rms_1s`` (FORMAT.md 4).
+
+        Args:
+            payload: CoAP-Nutzlast.
+            addr: Quelladresse der Einheit.
+
+        Returns:
+            Quittung mit der Nummer des Pakets.
+
+        Raises:
+            ProtoError: Nutzlast verletzt das Format.
+            sqlite3.OperationalError: Datenbank gesperrt oder voll.
+        """
         m = proto.decode_rms(payload)
         t = self.clock()
+        # Nur die Kanäle aus ch_mask stehen im Paket; die übrigen Spalten bleiben NULL und nicht 0, damit
+        # „nicht gemessen“ von „kein Strom“ unterscheidbar ist.
         cols = [f"c{c}" for c in range(proto.N_CH) if m.ch_mask >> c & 1]
         sql = (f"INSERT OR IGNORE INTO rms_1s (boot_pk, t_us, {', '.join(cols)}) "
                f"VALUES (?, ?{', ?' * len(cols)})")
@@ -85,7 +132,20 @@ class Ingest:
 
     # ------------------------------------------------------------ POST w
     def raw(self, payload: bytes, addr: str | None = None) -> Ack:
-        """Stück eines Rohdatenfensters; gespeichert wird lückenlos ab Index 0 (FORMAT.md 5)."""
+        """Stück eines Rohdatenfensters; gespeichert wird lückenlos ab Index 0 (FORMAT.md 5).
+
+        Args:
+            payload: CoAP-Nutzlast.
+            addr: Quelladresse der Einheit.
+
+        Returns:
+            Quittung mit ``next_offset`` = Zahl der lückenlos empfangenen Abtastwerte. ``ack_seq`` ist
+            ``raw_id``, sobald das Fenster vollständig ist, vorher ``raw_id − 1``.
+
+        Raises:
+            ProtoError: Format verletzt oder das Stück passt nicht zum schon angelegten Fenster.
+            sqlite3.OperationalError: Datenbank gesperrt oder voll.
+        """
         m = proto.decode_raw(payload)
         t = self.clock()
         with db.write_tx(self.con):
@@ -94,6 +154,7 @@ class Ingest:
                 "SELECT ch, t_first_us, n_samples, lsb_na, data, received FROM raw.raw_windows "
                 "WHERE boot_pk = ? AND raw_id = ?", (boot_pk, m.raw_id)).fetchone()
             if row is None:
+                # Erstes Stück: BLOB gleich in voller Länge anlegen, die Stücke werden an ihre Stelle kopiert.
                 data, received = bytearray(3 * m.n_samples), 0
                 self.con.execute(
                     "INSERT INTO raw.raw_windows (boot_pk, raw_id, ch, t_first_us, n_samples, fs_hz, lsb_na, data) "
@@ -106,6 +167,8 @@ class Ingest:
                         (m.ch, m.t_first_us, m.n_samples, m.lsb_na):
                     raise ProtoError("range", f"Stück passt nicht zu Fenster {m.raw_id}")
                 data, received = bytearray(row["data"]), row["received"]
+            # Ein Stück hinter einer Lücke wird nicht gespeichert, die Einheit setzt bei next_offset fort. Ein
+            # schon bekanntes Stück (Antwort ging verloren) wird überschrieben und schadet nicht.
             if m.offset <= received < m.n_samples:
                 data[3 * m.offset:3 * (m.offset + m.count)] = proto.raw_payload(m)
                 received = max(received, m.offset + m.count)
@@ -120,6 +183,10 @@ class Ingest:
         return ack
 
     def _fs_hz(self, boot_pk: int) -> float | None:
+        """Abtastrate der Epoche in Hz aus dem jüngsten Status; None, solange keiner da ist.
+
+        Die Rate steht nicht im Rohdatenstück (FORMAT.md 5).
+        """
         row = self.con.execute(
             "SELECT fdata_mhz FROM status_log WHERE boot_pk = ? AND fdata_mhz > 0 ORDER BY seq DESC LIMIT 1",
             (boot_pk,)).fetchone()
@@ -127,6 +194,22 @@ class Ingest:
 
     # ------------------------------------------------------------ POST s
     def status(self, payload: bytes, addr: str | None = None) -> Ack:
+        """``POST s``: schreibt eine Statusmeldung in ``status_log`` (FORMAT.md 6).
+
+        Ein Hello (``kind`` = 1) ergänzt zusätzlich die Epoche in ``boots`` und die Kalibrierung in
+        ``boot_channels``. Die Datenrate wird bei Rohdatenfenstern nachgetragen, die vorher ankamen.
+
+        Args:
+            payload: CoAP-Nutzlast.
+            addr: Quelladresse der Einheit.
+
+        Returns:
+            Quittung mit der Nummer der Statusmeldung.
+
+        Raises:
+            ProtoError: Nutzlast verletzt das Format.
+            sqlite3.OperationalError: Datenbank gesperrt oder voll.
+        """
         m = proto.decode_status(payload)
         t = self.clock()
         with db.write_tx(self.con):
@@ -159,7 +242,14 @@ class Ingest:
 
     # ------------------------------------------------------------ GET c
     def config(self, unit_id: int, cfg_ver: int) -> tuple[Code, bytes]:
-        """(Antwortcode, Nutzlast): 2.05 mit CBOR, 2.03 wenn aktuell, 4.04 ohne Konfiguration."""
+        """(Antwortcode, Nutzlast): 2.05 mit CBOR, 2.03 wenn aktuell, 4.04 ohne Konfiguration.
+
+        Args:
+            unit_id: Kennung der Einheit.
+            cfg_ver: Stand, den die Einheit schon hat; −1, wenn sie keinen nennt.
+
+        Geliefert wird immer nur der höchste hinterlegte Stand (FORMAT.md 7). Schreibt nichts.
+        """
         row = self.con.execute(
             "SELECT cfg_ver, payload FROM config_versions WHERE unit_id = ? ORDER BY cfg_ver DESC LIMIT 1",
             (unit_id,)).fetchone()
@@ -173,7 +263,17 @@ class Ingest:
     def _note_seq(self, boot_pk: int, unit_id: int, kind: int, first: int, last: int) -> None:
         """Lücken je Datenart zählen. seq zählt über Neustarts weiter (Plan 7.2), deshalb wird
         bei der ersten Nachricht einer Epoche gegen die höchste Nummer der übrigen Epochen geprüft.
-        Eine neue Einheit beginnt bei 1 (FORMAT.md 1.4), davor gilt 0 als quittiert."""
+        Eine neue Einheit beginnt bei 1 (FORMAT.md 1.4), davor gilt 0 als quittiert.
+
+        Args:
+            boot_pk: Epoche des Pakets.
+            unit_id: Kennung der Einheit.
+            kind: Datenart ``db.KIND_*``; jede Datenart hat ihre eigene Nummernfolge.
+            first: erste Nummer im Paket.
+            last: letzte Nummer im Paket.
+
+        Schreibt in ``ingest_state``; muss innerhalb der Schreibtransaktion des Pakets laufen.
+        """
         row = self.con.execute("SELECT last_seq FROM ingest_state WHERE boot_pk = ? AND kind = ?",
                                (boot_pk, kind)).fetchone()
         if row is None:
@@ -181,6 +281,7 @@ class Ingest:
                 "SELECT MAX(s.last_seq) FROM ingest_state s JOIN boots b ON b.boot_pk = s.boot_pk "
                 "WHERE b.unit_id = ? AND s.kind = ?", (unit_id, kind)).fetchone()
         prev = row[0] or 0
+        # Eine Wiederholung oder ein nachgesendetes altes Paket hat first ≤ prev und ist keine Lücke.
         gap = max(first - prev - 1, 0)
         self.con.execute(
             "INSERT INTO ingest_state (boot_pk, kind, last_seq, gap_count, gap_seqs) VALUES (?, ?, ?, ?, ?) "
@@ -191,6 +292,16 @@ class Ingest:
             log.warning("Einheit %d, Datenart %d: %d Nummern fehlen vor %d", unit_id, kind, gap, first)
 
     def _ack(self, unit_id: int, ack_seq: int, t: int) -> Ack:
+        """Bildet die Quittung mit Sollstand der Konfiguration und den Flags aus FORMAT.md 2.
+
+        Args:
+            unit_id: Kennung der Einheit.
+            ack_seq: quittierte Nummer (u32).
+            t: Empfangszeit in ns UTC.
+        """
+        # Drei Werte in einer Zeile: höchster hinterlegter Konfigurationsstand, letzter Status, letzter
+        # Zeitabgleich. Alle je Einheit, nicht je Epoche: sonst würde das Nachsenden alter Epochen die Flags
+        # immer wieder setzen.
         row = self.con.execute(
             "SELECT (SELECT MAX(cfg_ver) FROM config_versions WHERE unit_id = :u), "
             "(SELECT MAX(s.received_utc_ns) FROM status_log s JOIN boots b ON b.boot_pk = s.boot_pk "
@@ -208,33 +319,54 @@ class Ingest:
 
 # ---------------------------------------------------------------- CoAP
 class _Post(aiocoap.resource.Resource):
+    """CoAP-Ressource für ``POST``; reicht die Nutzlast an eine Methode von ``Ingest`` weiter."""
+
     def __init__(self, server: Server, handler: Callable[[bytes, str | None], Ack]) -> None:
+        """Verbindet die Ressource mit dem Server und ihrer Verarbeitung.
+
+        Args:
+            server: liefert den Datenbank-Thread.
+            handler: Methode von ``Ingest`` für diese Ressource.
+        """
         super().__init__()
         self.server = server
         self.handler = handler
 
     async def render_post(self, request: aiocoap.Message) -> aiocoap.Message:
+        """Beantwortet eine Anfrage; läuft in der Ereignisschleife, die Arbeit im Datenbank-Thread."""
         addr = getattr(request.remote, "hostinfo", None)
         code, payload = await self.server.run(lambda: self._handle(request.payload, addr))
         return aiocoap.Message(code=code, payload=payload)
 
     def _handle(self, payload: bytes, addr: str | None) -> tuple[Code, bytes]:
+        """Verarbeitet die Nutzlast und übersetzt Fehler in CoAP-Codes (läuft im Datenbank-Thread).
+
+        Returns:
+            (Code, Nutzlast): 2.04 mit Quittung, 4.00 mit Fehlertext bei falschem Format (die Einheit
+            verwirft nach drei Versuchen), 5.03, wenn die Datenbank nicht schreibt (die Einheit behält
+            die Daten und versucht es später).
+        """
         try:
             return aiocoap.CHANGED, proto.encode_ack(self.handler(payload, addr))
         except ProtoError as exc:
             log.warning("unlesbare Nutzlast von %s: %s", addr, exc)
             return aiocoap.BAD_REQUEST, str(exc).encode()
+        # 5.03 statt 4.00: der Fehler liegt am Pi, die Daten sind in Ordnung.
         except sqlite3.OperationalError as exc:  # gesperrt länger als busy_timeout, Platte voll …
             log.error("Datenbank schreibt nicht: %s", exc)
             return aiocoap.SERVICE_UNAVAILABLE, b""
 
 
 class _Config(aiocoap.resource.Resource):
+    """CoAP-Ressource für ``GET c?u=<unit_id>&v=<cfg_ver>`` (FORMAT.md 7)."""
+
     def __init__(self, server: Server) -> None:
+        """Merkt sich den Server, über den die Abfrage im Datenbank-Thread läuft."""
         super().__init__()
         self.server = server
 
     async def render_get(self, request: aiocoap.Message) -> aiocoap.Message:
+        """Beantwortet eine Konfigurationsanfrage; 4.00, wenn ``u`` fehlt oder keine Zahl ist."""
         query = dict(q.split("=", 1) for q in request.opt.uri_query if "=" in q)
         try:
             unit_id, cfg_ver = int(query["u"]), int(query.get("v", "-1"))
@@ -245,18 +377,30 @@ class _Config(aiocoap.resource.Resource):
 
 
 class Server:
-    """CoAP-Server mit einem Datenbank-Thread."""
+    """CoAP-Server mit einem Datenbank-Thread.
+
+    Ein einziger Arbeits-Thread genügt: SQLite lässt ohnehin nur einen Schreiber zu, und die Anfragen
+    bleiben so in der Reihenfolge ihres Eintreffens.
+    """
 
     def __init__(self, db_path: str | Path, raw_path: str | Path | None = None) -> None:
+        """Öffnet die Datenbanken im Arbeits-Thread und legt fehlende Schemata an.
+
+        Args:
+            db_path: Pfad von nilm.db.
+            raw_path: Pfad von raw.db; ohne Angabe neben nilm.db.
+        """
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nilm-db")
         con = self._pool.submit(db.connect, db_path, raw_path, check_same_thread=False).result()
         self.ingest = Ingest(con)
         self.context: aiocoap.Context | None = None
 
     async def run(self, fn: Callable[[], T]) -> T:
+        """Führt ``fn`` im Datenbank-Thread aus und wartet, ohne die Ereignisschleife zu blockieren."""
         return await asyncio.get_running_loop().run_in_executor(self._pool, fn)
 
     def site(self) -> aiocoap.resource.Site:
+        """Baut den CoAP-Ressourcenbaum mit ``e``, ``r``, ``w``, ``s`` und ``c`` (FORMAT.md 1.1)."""
         site = aiocoap.resource.Site()
         site.add_resource(["e"], _Post(self, self.ingest.events))
         site.add_resource(["r"], _Post(self, self.ingest.rms))
@@ -266,11 +410,22 @@ class Server:
         return site
 
     async def start(self, host: str = "::", port: int = 5683, transport: str = "udp6") -> None:
+        """Öffnet den CoAP-Server und kehrt zurück, sobald er Anfragen annimmt.
+
+        Args:
+            host: Bindeadresse; auf dem Pi die ML-EID, damit nur das Thread-Netz den Dienst erreicht.
+            port: UDP-Port.
+            transport: Name des aiocoap-Transports, siehe ``nilm ingest --help``.
+        """
         self.context = await aiocoap.Context.create_server_context(
             self.site(), bind=(host, port), transports=[transport])
         log.info("nilm-ingest hört auf [%s]:%d (%s)", host, port, transport)
 
     async def stop(self) -> None:
+        """Beendet zuerst CoAP, dann Verbindung und Thread.
+
+        In dieser Reihenfolge trifft keine neue Anfrage auf eine geschlossene Verbindung.
+        """
         if self.context is not None:
             await self.context.shutdown()
             self.context = None
@@ -279,6 +434,15 @@ class Server:
 
 
 async def serve(db_path: str | Path, raw_path: str | Path | None, host: str, port: int, transport: str) -> None:
+    """Betreibt ``nilm-ingest``, bis die Aufgabe abgebrochen wird (Einstieg für die Kommandozeile).
+
+    Args:
+        db_path: Pfad von nilm.db.
+        raw_path: Pfad von raw.db oder None für den Standard.
+        host: Bindeadresse.
+        port: UDP-Port.
+        transport: Name des aiocoap-Transports.
+    """
     server = Server(db_path, raw_path)
     await server.start(host, port, transport)
     try:

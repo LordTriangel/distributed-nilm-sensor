@@ -34,20 +34,24 @@ from typing import Any
 
 from . import chan, db, export, monitor, prep, proto
 
-DEFAULT_DB = os.environ.get("NILM_DB", "/var/lib/nilm/nilm.db")
+DEFAULT_DB = os.environ.get("NILM_DB", "/var/lib/nilm/nilm.db")  # Ort laut setup.sh
 
 
 def _connect(args: argparse.Namespace) -> sqlite3.Connection:
+    """Öffnet die Datenbanken aus ``--db`` und ``--raw-db``; legt sie bei Bedarf an."""
     return db.connect(args.db, args.raw_db)
 
 
 def cmd_initdb(args: argparse.Namespace) -> int:
+    """``nilm initdb``: legt die Datenbanken an oder bringt sie auf den neuesten Stand."""
     _connect(args).close()
     print(f"Schema-Version {db.SCHEMA_VERSION}: {args.db}, {args.raw_db or db.default_raw_path(args.db)}")
     return 0
 
 
 def cmd_ingest(args: argparse.Namespace) -> int:
+    """``nilm ingest``: betreibt den CoAP-Server, bis der Prozess beendet wird."""
+    # Erst hier importieren: die übrigen Befehle sollen nicht auf aiocoap warten.
     from .ingest import serve
 
     asyncio.run(serve(args.db, args.raw_db, args.host, args.port, args.transport))
@@ -55,10 +59,12 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
 
 def cmd_timed(args: argparse.Namespace) -> int:
+    """``nilm timed``: betreibt den Zeitdienst, bis SIGTERM oder Strg+C kommt."""
     from .timed import TimeServer, kernel_clock_synchronised
 
     srv = TimeServer(args.db, args.raw_db, args.host, args.port,
                      sync_check=(lambda: True) if args.no_sync_check else kernel_clock_synchronised)
+    # systemd beendet mit SIGTERM; so werden wartende Austausche vorher noch geschrieben.
     signal.signal(signal.SIGTERM, lambda *_: srv.shutdown())
     try:
         srv.serve_forever()
@@ -68,6 +74,7 @@ def cmd_timed(args: argparse.Namespace) -> int:
 
 
 def cmd_proc(args: argparse.Namespace) -> int:
+    """``nilm proc``: ein Durchlauf von ``proc.run_once``, gibt dessen Zähler als JSON aus."""
     from .proc import run_once
 
     con = _connect(args)
@@ -79,7 +86,10 @@ def cmd_proc(args: argparse.Namespace) -> int:
 
 
 def cmd_units(args: argparse.Namespace) -> int:
+    """``nilm units``: eine Zeile je Einheit mit Kontakt, Zählern und letztem Status."""
     con = _connect(args)
+    # Zählt je Einheit über alle Epochen: Epochen, Events, Events ohne UTC-Zeit und verlorene Nummern; dazu
+    # genau eine Zeile aus status_log, die zuletzt empfangene.
     rows = con.execute(
         "SELECT u.unit_id, u.last_seen_utc_ns, u.last_addr, "
         " (SELECT COUNT(*) FROM boots b WHERE b.unit_id = u.unit_id) AS boots, "
@@ -103,7 +113,14 @@ def cmd_units(args: argparse.Namespace) -> int:
 
 
 def cmd_config_push(args: argparse.Namespace) -> int:
-    """Liest eine Konfiguration als JSON (Felder wie proto.Config, ohne cfg_ver) und legt sie ab."""
+    """Liest eine Konfiguration als JSON (Felder wie proto.Config, ohne cfg_ver) und legt sie ab.
+
+    Args:
+        args: ``unit`` und ``file``.
+
+    Der neue ``cfg_ver`` ist der höchste der Einheit plus 1. Kodiert wird vor dem Einfügen, eine
+    ungültige Konfiguration wird deshalb nicht gespeichert.
+    """
     fields = json.loads(Path(args.file).read_text(encoding="utf-8"))
     con = _connect(args)
     try:
@@ -120,7 +137,11 @@ def cmd_config_push(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    """Rückgabewert 1, wenn Warnungen bestehen (für eigene Skripte)."""
+    """``nilm status``: zeigt Warnungen und den Zustand jeder Einheit.
+
+    Rückgabewert 1, wenn Warnungen bestehen (für eigene Skripte). Je Einheit erscheinen Zustand,
+    Speicher, Zähler und die letzten drei Lücken der vergangenen 7 Tage. Die Warnungen werden frisch bestimmt, nur ihr Beginn stammt aus ``alerts``.
+    """
     con = _connect(args)
     now = db.now_ns()
     alerts = monitor.evaluate(con, now)
@@ -155,17 +176,21 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def _time(ns: int | None) -> str:
+    """ns seit 1970 → ``JJJJ-MM-TT hh:mm:ss UTC``, None als Gedankenstrich."""
     return "–" if ns is None else (export.iso(ns) or "")[:19].replace("T", " ") + " UTC"
 
 
 def _val(v: Any, unit: str = "") -> str:
+    """Wert mit Einheit für die Ausgabe, None als Gedankenstrich."""
     return "–" if v is None else f"{v} {unit}".rstrip()
 
 
+# Spalten von channels, die man auf der Kommandozeile setzen kann.
 CHANNEL_FIELDS = ("label", "phase", "device", "three_phase", "ct_type", "burden_ohm", "idle_ma", "enabled")
 
 
 def cmd_channels_show(args: argparse.Namespace) -> int:
+    """``nilm channels show``: alle Zuordnungen mit Beginn ihrer Gültigkeit, wahlweise einer Einheit."""
     con = _connect(args)
     for r in con.execute("SELECT * FROM channels WHERE (? IS NULL OR unit_id = ?) "
                          "ORDER BY unit_id, ch, valid_from_utc_ns", (args.unit, args.unit)):
@@ -176,7 +201,15 @@ def cmd_channels_show(args: argparse.Namespace) -> int:
 
 
 def cmd_channels_set(args: argparse.Namespace) -> int:
-    """Neue Zeile ab --from; nicht genannte Angaben gelten von der vorherigen Zuordnung weiter."""
+    """Neue Zeile ab --from; nicht genannte Angaben gelten von der vorherigen Zuordnung weiter.
+
+    Args:
+        args: ``unit``, ``ch``, ``since`` (ISO-Zeit, ``anfang`` oder None für jetzt) und die Felder aus
+            ``CHANNEL_FIELDS``.
+
+    Legt die Einheit an, falls sie noch unbekannt ist: so lässt sich die Zuordnung vor dem ersten
+    Kontakt eintragen. Danach läuft die Aufbereitung ab diesem Zeitpunkt neu.
+    """
     con = _connect(args)
     start = 0 if args.since == "anfang" else export.parse_time(args.since) if args.since else db.now_ns()
     try:
@@ -198,6 +231,7 @@ def cmd_channels_set(args: argparse.Namespace) -> int:
 
 
 def cmd_export(args: argparse.Namespace) -> int:
+    """``nilm export``: schreibt die Events und mit ``--rms`` die Dauerreihe in Dateien."""
     con = _connect(args)
     try:
         t0, t1 = export.parse_time(args.since), export.parse_time(args.until)
@@ -207,6 +241,7 @@ def cmd_export(args: argparse.Namespace) -> int:
         if args.rms:
             path = out.with_name(f"{out.stem}_rms{out.suffix}")
             print(f"{export.write(path, args.format, export.RMS_COLUMNS, export.rms(con, t0, t1))} RMS-Zeilen: {path}")
+        # Ohne UTC-Zeit bleibt nur die Empfangszeit, um Events dem Zeitraum zuzuordnen.
         missing = con.execute("SELECT COUNT(*) FROM events WHERE t_start_utc_ns IS NULL AND received_utc_ns "
                               "BETWEEN ? AND ?", (t0, t1)).fetchone()[0]
         if missing:
@@ -217,6 +252,7 @@ def cmd_export(args: argparse.Namespace) -> int:
 
 
 def cmd_raw_show(args: argparse.Namespace) -> int:
+    """``nilm raw show``: gibt ein Rohdatenfenster als CSV aus; Rückgabewert 1, wenn es fehlt."""
     con = _connect(args)
     found = export.raw_window(con, args.unit, args.raw_id)
     con.close()
@@ -235,6 +271,11 @@ def cmd_raw_show(args: argparse.Namespace) -> int:
 
 
 def cmd_sync_report(args: argparse.Namespace) -> int:
+    """``nilm sync report``: Güte des Zeitabgleichs, eine Zeile je Epoche.
+
+    Ausgegeben werden Zahl der Serien, verwendete Austausche, kleinste und mittlere Laufzeit, Drift der
+    Einheitenuhr, Reststreuung, mittlere Unsicherheit der Events (Median) und Events ohne UTC-Zeit.
+    """
     con = _connect(args)
     print("Einheit  Epoche  Serien  verwendet  RTT_min_ms  RTT_med_ms  Drift_ppm  Rest_µs  Unsich_med_µs  ohne_Zeit")
     for b in con.execute("SELECT boot_pk, unit_id FROM boots WHERE ? IS NULL OR unit_id = ? "
@@ -243,12 +284,14 @@ def cmd_sync_report(args: argparse.Namespace) -> int:
         s = con.execute("SELECT COUNT(DISTINCT burst), SUM(used), MIN(rtt_us) FROM sync_exchanges "
                         "WHERE boot_pk = ? AND t4_us IS NOT NULL", (pk,)).fetchone()
         rtt = [r[0] for r in con.execute("SELECT rtt_us FROM sync_exchanges WHERE boot_pk = ? AND used = 1", (pk,))]
+        # Abschnitte mit nur einem Stützpunkt tragen die Nennrate, sie würden die Drift verfälschen.
         seg = con.execute("SELECT AVG(rate_ppb), AVG(resid_rms_us) FROM clock_segments WHERE boot_pk = ? "
                           "AND n_points >= 2", (pk,)).fetchone()
         unc = [r[0] for r in con.execute("SELECT t_unc_us FROM events WHERE boot_pk = ? AND t_unc_us IS NOT NULL", (pk,))]
         none = con.execute("SELECT COUNT(*) FROM events WHERE boot_pk = ? AND t_start_utc_ns IS NULL", (pk,)).fetchone()[0]
 
         def num(v: float | None, scale: float = 1.0, digits: int = 0) -> str:
+            """Zahl skaliert und gerundet als Text, None als Gedankenstrich."""
             return "–" if v is None else f"{v * scale:.{digits}f}"
 
         # rate_ppb korrigiert die Einheitenuhr; ihre eigene Abweichung hat das umgekehrte Vorzeichen
@@ -260,6 +303,7 @@ def cmd_sync_report(args: argparse.Namespace) -> int:
 
 
 def cmd_channel_measure(args: argparse.Namespace) -> int:
+    """``nilm channel measure`` und Dienst ``nilm-chan``: misst einmal und gibt die Empfehlung aus."""
     con = _connect(args)
     try:
         for note in chan.measure(con, chan.OtCtl()):
@@ -273,6 +317,7 @@ def cmd_channel_measure(args: argparse.Namespace) -> int:
 
 
 def cmd_channel_recommend(args: argparse.Namespace) -> int:
+    """``nilm channel recommend``: Empfehlung aus den gespeicherten Messungen, ohne neu zu messen."""
     con = _connect(args)
     try:
         return _print_channels(con)
@@ -284,6 +329,7 @@ def cmd_channel_recommend(args: argparse.Namespace) -> int:
 
 
 def _print_channels(con: sqlite3.Connection) -> int:
+    """Gibt die letzte Messung je Kanal und die Empfehlung aus; ``*`` markiert den aktuellen Kanal."""
     current, mask = chan.network(chan.OtCtl())
     ts = con.execute("SELECT MAX(ts_utc_ns) FROM channel_scans WHERE method != 'erststart'").fetchone()[0]
     if ts:
@@ -298,7 +344,10 @@ def _print_channels(con: sqlite3.Connection) -> int:
 
 
 def cmd_channel_scan(args: argparse.Namespace) -> int:
-    """Vor dem Bilden des Netzes (Plan 6.6 Punkt 1): alle Kanäle an der Zentrale, der ruhigste zuerst."""
+    """Vor dem Bilden des Netzes (Plan 6.6 Punkt 1): alle Kanäle an der Zentrale, der ruhigste zuerst.
+
+    Speichert die Höchstwerte als ``erststart`` in ``channel_scans``; ``recommend`` übergeht sie.
+    """
     con = _connect(args)
     try:
         with chan.exclusive():
@@ -319,6 +368,7 @@ def cmd_channel_scan(args: argparse.Namespace) -> int:
 
 
 def cmd_backup(args: argparse.Namespace) -> int:
+    """``nilm backup``: sichert beide Datenbanken und gibt die neuen Dateien aus."""
     from .backup import backup
 
     sources = [Path(args.db), Path(args.raw_db) if args.raw_db else db.default_raw_path(args.db)]
@@ -328,6 +378,8 @@ def cmd_backup(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Baut den Parser; jeder Unterbefehl setzt mit ``fn`` die Funktion, die ihn ausführt."""
+    # --db, --raw-db und -v stehen als gemeinsamer Elternparser hinter jedem Unterbefehl.
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--db", default=DEFAULT_DB, help=f"nilm.db (Standard {DEFAULT_DB}, Umgebung NILM_DB)")
     common.add_argument("--raw-db", default=None, help="raw.db (Standard: neben nilm.db)")
@@ -336,6 +388,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def add(name: str, help_text: str, sp: Any = sub) -> argparse.ArgumentParser:
+        """Legt einen Unterbefehl mit den gemeinsamen Optionen an."""
         return sp.add_parser(name, help=help_text, parents=[common])
 
     add("initdb", "Datenbanken anlegen/migrieren").set_defaults(fn=cmd_initdb)
@@ -378,6 +431,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_backup)
 
     def group(name: str, help_text: str) -> Any:
+        """Legt eine Gruppe an, unter der weitere Unterbefehle hängen, z. B. ``nilm raw …``."""
         return sub.add_parser(name, help=help_text).add_subparsers(dest=f"{name}_cmd", required=True)
 
     g = group("channels", "Zuordnung der Messkanäle")
@@ -419,12 +473,21 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _positive(text: str) -> int:
+    """argparse-Typ für ganze Zahlen ab 1."""
     if (n := int(text)) < 1:
         raise argparse.ArgumentTypeError("muss mindestens 1 sein")
     return n
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Einstieg der Kommandozeile.
+
+    Args:
+        argv: Argumente ohne Programmname; None nimmt ``sys.argv``.
+
+    Returns:
+        Rückgabewert des Prozesses, 0 = in Ordnung.
+    """
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -432,18 +495,22 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def main_ingest() -> int:
+    """Einstieg ``nilm-ingest``: wie ``nilm ingest`` (systemd-Dienst)."""
     return main(["ingest", *sys.argv[1:]])
 
 
 def main_timed() -> int:
+    """Einstieg ``nilm-timed``: wie ``nilm timed`` (systemd-Dienst)."""
     return main(["timed", *sys.argv[1:]])
 
 
 def main_proc() -> int:
+    """Einstieg ``nilm-proc``: wie ``nilm proc`` (systemd-Timer)."""
     return main(["proc", *sys.argv[1:]])
 
 
 def main_chan() -> int:
+    """Einstieg ``nilm-chan``: wie ``nilm channel measure`` (systemd-Timer)."""
     return main(["channel", "measure", *sys.argv[1:]])
 
 

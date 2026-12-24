@@ -1,3 +1,5 @@
+# Ein Durchlauf von Uhrmodell, UTC-Umrechnung, Aufbereitung und Überwachung (proc.py), gestartet von
+# nilm-proc.timer.
 [Unit]
 Description=NILM: Uhrmodell und UTC-Umrechnung (ein Durchlauf)
 

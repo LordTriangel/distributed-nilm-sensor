@@ -19,6 +19,10 @@ from unit_sim import SimParams, UnitSim
 
 
 async def _restart_ingest_once(server: list[Server], db_path: Path, port: int, after_events: int) -> None:
+    """Startet nilm-ingest einmal neu, sobald ``after_events`` Events gespeichert sind.
+
+    ``server`` ist eine einelementige Liste, damit der Aufrufer den neuen Server sieht.
+    """
     con = db.connect(db_path)
     try:
         while con.execute("SELECT COUNT(*) FROM events").fetchone()[0] < after_events:
@@ -32,6 +36,7 @@ async def _restart_ingest_once(server: list[Server], db_path: Path, port: int, a
 
 
 def test_simulated_unit_end_to_end(db_path: Path) -> None:
+    """Trotz Verlusten, Neustarts und Ringüberlauf: vollständig, ohne Duplikate, richtige Zeiten."""
     coap_port, sync_port = free_udp_port(), free_udp_port()
     timed = TimeServer(db_path, host=LOOPBACK, port=sync_port, sync_check=lambda: True)
     t_timed = threading.Thread(target=timed.serve_forever, daemon=True)
@@ -43,6 +48,7 @@ def test_simulated_unit_end_to_end(db_path: Path) -> None:
     sim = UnitSim(params)
 
     async def run() -> None:
+        """Lässt Server, Simulator und den Neustart nebeneinander laufen."""
         server = [Server(db_path)]
         await server[0].start(LOOPBACK, coap_port, "simplesocketserver")
         restart = asyncio.create_task(_restart_ingest_once(server, db_path, coap_port, after_events=150))

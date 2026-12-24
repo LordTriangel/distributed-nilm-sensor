@@ -27,6 +27,7 @@ LOOPBACK = _loopback()
 
 
 def free_udp_port() -> int:
+    """Ein gerade freier UDP-Port auf der Loopback-Schnittstelle; vom Kernel gewählt und wieder frei."""
     fam = socket.AF_INET6 if ":" in LOOPBACK else socket.AF_INET
     with socket.socket(fam, socket.SOCK_DGRAM) as s:
         s.bind((LOOPBACK, 0))
@@ -34,10 +35,12 @@ def free_udp_port() -> int:
 
 
 def vector_bytes(name: str) -> bytes:
+    """Bytes eines Testvektors aus ``proto/vectors/<name>.hex``, ohne die Kommentarzeilen."""
     text = (VEC_DIR / f"{name}.hex").read_text()
     return bytes.fromhex("".join(line.strip() for line in text.splitlines() if not line.startswith("#")))
 
 
 @pytest.fixture
 def db_path(tmp_path: Path) -> Path:
+    """Pfad für eine frische nilm.db; raw.db entsteht daneben im selben Temp-Ordner."""
     return tmp_path / "nilm.db"

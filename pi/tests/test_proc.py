@@ -15,10 +15,12 @@ OUTLIER_BURST = 30                     # diese Serie hat durchweg +40 ms Laufzei
 
 
 def unit_us(utc_ns: float) -> int:
+    """UTC in ns → Zeit der künstlichen, zu schnell gehenden Einheitenuhr in µs."""
     return int((utc_ns - UTC_BOOT) / 1000 * (1 + DRIFT))
 
 
 def true_utc(t_us: int) -> float:
+    """Umkehrung von ``unit_us``: die wahre UTC-Zeit in ns, gegen die das Modell geprüft wird."""
     return UTC_BOOT + t_us * 1000 / (1 + DRIFT)
 
 
@@ -42,6 +44,7 @@ def exchanges(n_bursts: int, seed: int = 3) -> list[tuple[int, int, int, int, in
 
 
 def test_outlier_burst_not_used() -> None:
+    """Eine Serie mit durchweg langer Laufzeit liefert keinen Stützpunkt."""
     points, burst_of, used = proc.select_points(exchanges(60))
     assert len(set(burst_of)) == 60 and len(points) == len(used)
     assert all(s // 8 != OUTLIER_BURST for s in used)
@@ -51,6 +54,7 @@ def test_outlier_burst_not_used() -> None:
 
 
 def test_interpolation_error_and_rate() -> None:
+    """Zwischen Stützpunkten trifft das Modell die Rate und bleibt unter 1 ms Fehler."""
     points, _, _ = proc.select_points(exchanges(120))      # 2 h
     model = proc.ClockModel.from_points(points)
     assert model is not None
@@ -67,6 +71,7 @@ def test_interpolation_error_and_rate() -> None:
 
 
 def test_extrapolation_marked_and_bounded() -> None:
+    """Außerhalb der Stützpunkte wächst die Unsicherheit; nur hinter dem letzten ist es vorläufig."""
     points, _, _ = proc.select_points(exchanges(30))
     model = proc.ClockModel.from_points(points)
     assert model is not None
@@ -81,6 +86,7 @@ def test_extrapolation_marked_and_bounded() -> None:
 
 
 def test_single_point_uses_nominal_rate() -> None:
+    """Mit einem einzigen Stützpunkt gilt die Nennrate, mit entsprechend großer Unsicherheit."""
     points, _, _ = proc.select_points(exchanges(1))
     model = proc.ClockModel.from_points(points)
     assert model is not None and all(s.rate_ppb == 0 for s in model.segments)
@@ -90,6 +96,7 @@ def test_single_point_uses_nominal_rate() -> None:
 
 
 def test_run_once_on_database(db_path: Path) -> None:
+    """Ganzer Durchlauf: endgültige, vorläufige und nicht umrechenbare Events, Wiederholung stabil."""
     con = db.connect(db_path)
     ex = exchanges(40)
     with db.write_tx(con):

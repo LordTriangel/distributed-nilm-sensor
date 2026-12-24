@@ -1,3 +1,5 @@
+# OnUnitInactiveSec zählt ab dem Ende des vorigen Laufs: zwei Läufe überschneiden sich nie, auch wenn einer
+# länger als 60 s dauert.
 [Unit]
 Description=NILM: Aufbereitung alle 60 s
 
