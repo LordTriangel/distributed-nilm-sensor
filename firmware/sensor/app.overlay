@@ -8,3 +8,11 @@
 		trig-gpios = <&gpio1 0 (GPIO_ACTIVE_HIGH | GPIO_PULL_DOWN)>;
 	};
 };
+
+/*
+ * Der TWIM-Treiber setzt Steuerbyte und Daten vor dem Senden zusammen. Die
+ * Vorgabe von 16 Byte reicht nicht einmal für die Startbefehle des OLED (ui.c).
+ */
+&i2c22 {
+	zephyr,concat-buf-size = <129>; /* Steuerbyte und eine Zeile mit 128 Byte */
+};

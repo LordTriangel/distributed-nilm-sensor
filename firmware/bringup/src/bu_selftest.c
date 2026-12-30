@@ -280,7 +280,7 @@ static int cmd_all(const struct shell *sh, size_t argc, char **argv)
 
 	/* A12 OLED: braucht U5 und gestecktes Modul */
 	if (bu_oled_power(true) == 0) {
-		k_msleep(50);
+		k_msleep(100);
 		int err = bu_oled_probe();
 
 		snprintk(d, sizeof(d), "I2C 0x3C: %s", err ? "keine Antwort" : "ACK");
@@ -310,7 +310,7 @@ static int cmd_oled(const struct shell *sh, size_t argc, char **argv)
 	ARG_UNUSED(argv);
 	int err = bu_oled_power(true);
 
-	k_msleep(50);
+	k_msleep(100);
 	err = err ? err : bu_oled_probe();
 	shell_print(sh, "OLED an 0x3C: %s (%d). OLED_EN bleibt an, aus mit 'bu set oled_en 0'",
 		    err ? "keine Antwort" : "ACK", err);

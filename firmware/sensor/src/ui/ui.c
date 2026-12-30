@@ -96,7 +96,7 @@ static int oled_on(void)
 		return err;
 	}
 	(void)pm_device_action_run(i2c, PM_DEVICE_ACTION_RESUME);
-	k_msleep(10);
+	k_msleep(100); /* nach 20 ms noch keine Antwort, ab 50 ms immer (Einheit 01, 24.12.) */
 	err = oled_cmds(init, sizeof(init));
 	if (err) {
 		LOG_WRN("OLED antwortet nicht (%d)", err);

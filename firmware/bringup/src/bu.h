@@ -52,7 +52,7 @@ int bu_oled_power(bool on);
 /**
  * @brief OLED an I2C-Adresse 0x3C ansprechen; schaltet dabei das Display aus.
  *
- * Vorher bu_oled_power(true) und etwa 50 ms warten.
+ * Vorher bu_oled_power(true) und 100 ms warten.
  *
  * @return 0 bei Quittung, -ENODEV ohne I2C-Treiber, sonst Fehler des Transfers
  */
